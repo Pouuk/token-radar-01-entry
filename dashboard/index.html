@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Launch Radar — token launch radar, fitted value model</title>
+<link rel="stylesheet" href="app.css">
+<script src="../data.js"></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <div class="mark">LR</div>
+    <div>
+      <h1>Launch Radar</h1>
+      <p class="sub">Which protocol without a token would be worth the most, if its token existed today — and how to farm it.</p>
+    </div>
+  </div>
+  <div class="meta" id="meta"></div>
+</header>
+<nav class="tabs" id="tabs">
+  <button data-tab="board" class="on">Board</button>
+  <button data-tab="live">Live tokens</button>
+  <button data-tab="model">Model &amp; method</button>
+</nav>
+<main>
+  <section id="view-board">
+    <div class="filters">
+      <input id="q" type="search" placeholder="Search name or slug…" aria-label="Search">
+      <select id="f-category" aria-label="Category"><option value="">All categories</option></select>
+      <select id="f-chain" aria-label="Chain"><option value="">All chains</option></select>
+      <label class="check"><input id="f-watchlist" type="checkbox"> Watchlist only</label>
+      <label class="check"><input id="f-early" type="checkbox"> Early only (below floor)</label>
+      <span class="count" id="count"></span>
+    </div>
+    <div class="table-wrap">
+      <table id="board">
+        <thead><tr>
+          <th data-sort="rank">#</th>
+          <th data-sort="name">Protocol</th>
+          <th data-sort="category">Category</th>
+          <th data-sort="chains">Chains</th>
+          <th data-sort="tvl" class="num">TVL</th>
+          <th data-sort="growth" class="num">7d</th>
+          <th data-sort="age" class="num">Age</th>
+          <th data-sort="implied" class="num">Implied value</th>
+        </tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <p class="hint">Click a row for the protocol's model breakdown and farm plan. Implied value is what the token would be worth if the protocol's record stayed as it is — it is not a prediction that a token will be issued.</p>
+  </section>
+  <section id="view-detail" hidden>
+    <button id="back" class="back">← Back to board</button>
+    <div id="detail"></div>
+  </section>
+  <section id="view-live" hidden>
+    <p class="lede">Tokens that already trade, ranked by the market's own value. They are kept apart from the board on purpose: the board is only for protocols with no token yet. The market caps below are the live set the value model was fitted on.</p>
+    <div class="table-wrap">
+      <table id="live-table">
+        <thead><tr><th>#</th><th>Protocol</th><th>Category</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">Cap / TVL</th><th class="num">7d</th></tr></thead>
+        <tbody id="live-rows"></tbody>
+      </table>
+    </div>
+  </section>
+  <section id="view-model" hidden>
+    <div id="model"></div>
+  </section>
+</main>
+<footer>
+  <p>Data: DefiLlama public API, snapshot as of <span id="asof"></span>. Model <span id="mver"></span> is fitted at build time on the snapshot's live-token protocols; see the Model &amp; method tab for the fitted numbers and the held-out tests. Values are estimates from one snapshot, not investment advice.</p>
+</footer>
+<script src="app.js"></script>
+</body>
+</html>
