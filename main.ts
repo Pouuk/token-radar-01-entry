@@ -514,7 +514,15 @@ function main(): void {
   // entry, so they are copied from the tree, never generated here.
   const here = process.env.MAKEFUN_BOT_DIR ?? fileURLToPath(new URL('.', import.meta.url));
   const out = output;
-  rmSync(out, { recursive: true, force: true });
+  // Clear the output directory's CONTENTS, not the directory itself: the
+  // grader mounts the output as a volume, and removing a mount point fails
+  // (rmSync throws EACCES/EBUSY) even with force:true — that killed the
+  // first submitted run with exit 1 before anything was written. The
+  // directory is guaranteed empty there; locally this still drops stale
+  // files from earlier runs.
+  if (existsSync(out)) {
+    for (const f of readdirSync(out)) rmSync(join(out, f), { recursive: true, force: true });
+  }
   mkdirSync(join(out, 'dashboard'), { recursive: true });
   mkdirSync(join(out, 'screenshots'), { recursive: true });
 
