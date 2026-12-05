@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/token-radar-01/Pouuk/token-radar-01-entry/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/Pouuk/token-radar-01-entry/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-A board of 227 protocols without a token, ranked by implied value from a value model fitted at runtime on the snapshot's own live-token protocols (128 with a market cap), plus a dashboard (board / live tokens / model & method) and 3 screenshots. Model `radar-fit-1`: OLS on log10 market cap from TVL, 7-day growth (clamped), age, and a liquid-staking flag. Held-out 10-fold CV log10 RMSE 0.8995 vs 0.9125 (TVL-only) and 0.9958 (house formula); walk-forward 0.9499 vs 1.0181 and 1.1801. Top 5: steakhouse-financial $109.8M, veda $100.9M, sentora-curator $91.5M, usdd $63.2M, nonce-capital $60.9M. Built fresh in-session by a Muse app agent and builder subagent from the make.fun kit; the only file not written in-session is `vendor/makefun-board.ts`, copied verbatim from the kit as its header instructs.
+A board of 198 protocols without a token, ranked by expected value — the fitted size curve on TVL × the odds a token ever lists — plus a costed 7-step farm plan with a verdict on every row, a ledger accounting for all 758 protocols in the snapshot, and a dashboard (board / ledger & audit / model & method) with 3 screenshots. Model `radar-fit-2`: `log10(market cap) = 3.0247 + 0.5223 · log10(TVL)`, fitted at runtime by OLS on the snapshot's own 128 live-token protocols. Held-out log10 RMSE 0.9178 (10-fold CV ×5) / 0.9258 (walk-forward) vs 0.9958 / 1.0672 for the house formula; blind miss ×3.40 (leave-one-out) vs ×5.11 house. Odds are a 50/50 blend of an age-matched category table and a logistic regression (Brier 0.2037 LOO vs 0.2513 base rate). Farm verdicts: FARM 5 / THIN 137 / SKIP 56 — FARM requires the point-estimate net to cover its own costs, so a money-losing plan never gets a FARM badge. Built fresh in-session by a Muse app agent and builder subagent from the make.fun kit; the only files not written in-session are `vendor/makefun-board.ts`, copied verbatim from the kit as its header instructs, and `LICENSE`, copied from the kit starter.
 
 ## Run it
 
@@ -12,7 +12,7 @@ A board of 227 protocols without a token, ranked by implied value from a value m
 node main.ts --input path/to/kit/input --output out
 ```
 
-`input` is the kit's snapshot directory (DefiLlama snapshot of 2026-11-14). Node 22+ runs the TypeScript directly (type stripping); no build step, no network. The run writes `board.json`, `dossier.json`, the dashboard, and the screenshots to the output directory in ~0.35 s.
+`input` is the kit's snapshot directory (DefiLlama snapshot of 2026-11-14). Node 22+ runs the TypeScript directly (type stripping); no build step, no network. The run writes `board.json`, `dossier.json`, the dashboard, and the screenshots to the output directory in ~0.9 s. The program only creates the output directory and writes files into it — it never deletes the output directory itself.
 
 ---
 
