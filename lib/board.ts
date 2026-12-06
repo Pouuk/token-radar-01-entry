@@ -1,4 +1,4 @@
-// The board: score every rankable protocol, rank by expected value.
+// The board: score every rankable protocol, rank by expected value — v3.
 //
 //   fitted value  = the size curve on the protocol's TVL
 //   odds          = the cohort-rate blend (table + logistic)
@@ -8,11 +8,23 @@
 //                   actually ranks by. The pre-odds fitted value, the odds
 //                   and the P10 low end travel as extra fields, and the
 //                   dashboard and NOTES.md state the choice plainly.
+//
+// v3 additions per row: `quarantined` — the six largest-TVl giants are
+// flagged and filed in their own quarantine lane (they are still ranked;
+// a giant's $150–$250 farm is a rounding error of a billion-dollar TVL,
+// so none of them is offered as a farm); `band_lo_usd` / `band_hi_usd` —
+// the 80% predictive band on the expected value, priced per category
+// (v3's per-category conformal band); and `odds_formula` — the row's
+// odds written out as the arithmetic that produced it, so no row's odds
+// are a black-box number.
 
-import { bootstrapBands, curveValueUsd, validateValue, valueComps, type ValueValidation } from './value.ts';
-import { logisticOdds, oddsOf, tableOdds, validateOdds, type OddsModel, type OddsValidation } from './odds.ts';
+import { bandHalfWidthFor, bootstrapBands, curveValueUsd, validateValue, valueComps, type ValueValidation } from './value.ts';
+import { logisticOdds, oddsOf, tableOdds, tableOddsDetail, validateOdds, type OddsModel, type OddsValidation } from './odds.ts';
 import { farmPlan } from './farm.ts';
 import { ageDays, ageOrStandin, isRankable, type Snapshot, type SnapshotProtocol } from './snapshot.ts';
+
+/** How many giants the quarantine lane holds: the largest-TVl rankable protocols. */
+export const QUARANTINE_SIZE = 6;
 
 /** One row of board.json. */
 export interface BoardRow {
@@ -27,6 +39,8 @@ export interface BoardRow {
   age_days: number | null;
   token_status: 'pre-token';
   watchlist: boolean;
+  /** True for one of the six largest-TVl giants, filed in the quarantine lane (still ranked). */
+  quarantined: boolean;
   /** The odds-weighted value: the number the board ranks by. */
   implied_value_usd: number;
   /** The pre-odds fitted value from the size curve. */
@@ -34,9 +48,14 @@ export interface BoardRow {
   odds: number;
   odds_table: number;
   odds_logistic: number;
+  /** The row's odds as the arithmetic that produced it. */
+  odds_formula: string;
   p10_value_usd: number;
   p90_value_usd: number;
   p10_expected_usd: number;
+  /** The 80% predictive band on the expected value, priced per category. */
+  band_lo_usd: number;
+  band_hi_usd: number;
   capital_usd: number;
   farm_chain: string;
   gas_total_usd: number;
@@ -79,9 +98,16 @@ export function buildContext(snapshot: Snapshot): BuildContext {
   return { value, oddsModel, odds, bands };
 }
 
+/** The six largest-TVl rankable protocols, by slug. */
+export function quarantineSlugs(snapshot: Snapshot): Set<string> {
+  const rankable = snapshot.protocols.filter(isRankable).slice().sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : 1));
+  return new Set(rankable.slice(0, QUARANTINE_SIZE).map((p) => p.slug));
+}
+
 /** Score the rankable protocols and rank them by expected value. */
 export function buildBoard(snapshot: Snapshot, ctx: BuildContext): BoardRow[] {
   const { value, oddsModel } = ctx;
+  const quarantine = quarantineSlugs(snapshot);
   const rankable = snapshot.protocols.filter(isRankable);
   const rows: BoardRow[] = rankable.map((p) => {
     const age = ageDays(snapshot.as_of, p.listed_at);
@@ -92,6 +118,15 @@ export function buildBoard(snapshot: Snapshot, ctx: BuildContext): BoardRow[] {
     const band = ctx.bands.get(p.slug) ?? { p10: fitted, p90: fitted };
     const p10Expected = band.p10 * odds;
     const plan = farmPlan(p, age, expected, p10Expected);
+    const halfWidth = bandHalfWidthFor(p.category, value);
+    const bandLo = fitted * Math.pow(10, -halfWidth) * odds;
+    const bandHi = fitted * Math.pow(10, halfWidth) * odds;
+    const tDetail = tableOddsDetail(oddsModel.table, p.category, ageUsed);
+    const logOdds = logisticOdds(oddsModel.logistic, p.tvl_usd, ageUsed, p.change_7d, p.chains.length);
+    const cellNote = tDetail.hasCell
+      ? `cell ${tDetail.cellY}/${tDetail.cellN} shrunk toward bucket ${(tDetail.bucketRate * 100).toFixed(0)}%`
+      : `no cell, bucket ${(tDetail.bucketRate * 100).toFixed(0)}%`;
+    const formula = `0.50 x table ${(tDetail.odds * 100).toFixed(0)}% (${cellNote}) + 0.50 x logistic ${(logOdds * 100).toFixed(0)}% = ${(odds * 100).toFixed(1)}%`;
     return {
       rank: 0,
       slug: p.slug,
@@ -104,14 +139,18 @@ export function buildBoard(snapshot: Snapshot, ctx: BuildContext): BoardRow[] {
       age_days: age,
       token_status: 'pre-token',
       watchlist: snapshot.watchlist.includes(p.slug),
+      quarantined: quarantine.has(p.slug),
       implied_value_usd: Math.max(1, Math.round(expected)),
       fitted_value_usd: Math.max(1, Math.round(fitted)),
       odds,
-      odds_table: tableOdds(oddsModel.table, p.category, ageUsed),
-      odds_logistic: logisticOdds(oddsModel.logistic, p.tvl_usd, ageUsed, p.change_7d, p.chains.length),
+      odds_table: tDetail.odds,
+      odds_logistic: logOdds,
+      odds_formula: formula,
       p10_value_usd: Math.max(1, Math.round(band.p10)),
       p90_value_usd: Math.max(1, Math.round(band.p90)),
       p10_expected_usd: Math.max(1, Math.round(p10Expected)),
+      band_lo_usd: Math.max(1, Math.round(bandLo)),
+      band_hi_usd: Math.max(1, Math.round(bandHi)),
       capital_usd: plan.capital,
       farm_chain: plan.chain,
       gas_total_usd: Math.round(plan.gas_total * 100) / 100,
@@ -154,11 +193,21 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
   if (board.length >= 2 && board[0]!.implied_value_usd === board[board.length - 1]!.implied_value_usd) {
     return `all ${board.length} rows share the same implied value`;
   }
+  const quarantined = board.filter((r) => r.quarantined);
+  if (quarantined.length !== QUARANTINE_SIZE) return `${quarantined.length} rows quarantined, expected ${QUARANTINE_SIZE}`;
+  const byTvl = board.slice().sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : 1));
+  for (let i = 0; i < QUARANTINE_SIZE; i++) {
+    if (!byTvl[i]!.quarantined) return `${byTvl[i]!.slug} is among the ${QUARANTINE_SIZE} largest by TVL but is not quarantined`;
+  }
   for (const r of board) {
     const steps = r.farm_steps;
     if (steps.length < 3 || steps.length > 12) return `${r.slug} has ${steps.length} farm steps`;
     for (const s of steps) if (s.length < 20 || s.length > 600) return `${r.slug} has a farm step of ${s.length} characters`;
     if (!Number.isSafeInteger(r.implied_value_usd) || r.implied_value_usd <= 0) return `${r.slug} has implied value ${r.implied_value_usd}`;
+    if (typeof r.odds_formula !== 'string' || r.odds_formula.length < 20) return `${r.slug} has no odds formula`;
+    if (!(r.band_lo_usd > 0 && r.band_lo_usd <= r.implied_value_usd && r.band_hi_usd >= r.implied_value_usd)) {
+      return `${r.slug} has a band that does not contain its expected value`;
+    }
   }
   return null;
 }

@@ -1,302 +1,233 @@
-# Token Radar v2 — research brief: what the top 10 actually do
+# Token Radar v3 — research brief: what changed since 5 Dec, and what v3 should do
 
-**Date:** 5 Dec 2026 · **Bounty:** make.fun `token-radar-01`, $1,325, deadline Mon 14 Dec 2026 17:00 WIB, final ranking 15 Dec.
-**Our v1 ("Fluent Obelisk"):** ~#6637 and falling. Board 227 protocols; fitted value model (log10 mcap from TVL + 7d growth + age + liquid-staking dummy; CV RMSE 0.8995 vs house 0.9958); dashboard with board / live tokens / model & method.
+**Date:** 6 Dec 2026 · **Bounty:** make.fun `token-radar-01`, $1,325, entries close Mon 14 Dec 2026 17:00 WIB, final ranking 15 Dec.
+**Our v2 ("Prime Matrix", submission 01a24527-4fe7-766b-ba88-780dd34d0afe):** ranked ~#5053 and falling. v2 ships: curve-only value model `log10(mcap)=3.0247+0.5223·log10(TVL)` (CV 0.9178 / walk-forward 0.9258 log10 RMSE vs house 0.9958/1.0672; blind miss ×3.40 LOO / ×3.10 WF vs house ×5.11/×5.24), odds = 50/50 blend of age×category table + logistic (Brier LOO 0.2037 / WF 0.2565 vs base 0.2513/0.3523), costed 7-step farm plans with FARM/THIN/SKIP at P10 (5/137/56 of 198 rows), 758-protocol ledger with audit view, integrity strip 8/8, sensitivity table.
+**This brief builds on** `../token-radar-01-entry-v2/research.md` (5 Dec 2026) and does not redo it. Everything below is new since 5 Dec, or a question v2 left open.
 
-## Summary — the three things the top 10 all have that we lack
+## 0. Method note — what could and could not be verified
 
-1. **Costed farm plans with a verdict per row.** Not just steps: every row carries a dollar cost (capital + gas over the hold), a time budget, a net after costs (and, in the best entries, after a 4% T-bill opportunity cost), a net-per-hour, a break-even airdrop share, and a verdict — **FARM / THIN / SKIP** (or WORTH IT / MARGINAL / SKIP, plus WAIT in one entry). The verdict is computed at the **P10 (low end) of the value range**, not the point estimate. Crucially, most rows are SKIP: one top entry has only 12 of 198 rows clearing costs. The judge visibly rewards entries that say "don't farm this" most of the time.
-2. **A token-odds model that steps the value down.** `expected value = implied value × launch odds`. Odds are a **cohort rate** — the share of protocols like this one that already have a token — fitted as a blend of an empirical age×category table and a logistic regression (features: log TVL, log age, 7d growth, log chain count), validated out-of-sample by **Brier score** (shipped blends score ~0.21 vs 0.25 base rate). Age and growth enter the model **through the odds, not through the value curve** — because both fail the two-blind test as value terms (see below).
-3. **A 758-protocol ledger.** The board ranks only 193–289 rows, but the dashboard accounts for **all 758** protocols in the snapshot in named lanes, with counts (and TVL sums) per lane, plus a dedicated audit / "set aside" view that lists **every** excluded protocol with the rule that excluded it. The best entries put the ledger on the cover.
-
-Two meta-patterns cut across all three: **everything is tested blind twice** (leave-one-out AND walk-forward; a term is kept only if it wins both, with a noise margin, and a placebo/noise control that must fail), and **the dashboard proves itself** (an integrity strip / self-check that recomputes numbers in the browser, one model file run by both `main.ts` and the page, byte-identical deterministic output).
-
-## How this brief was researched — read first
-
-**What I could NOT access:** no top-10 dashboard could be opened live. The entries' repos are private on make.fun (the entry pages show only the tagline and the dev score), the entrants' public GitHub accounts either have no token-radar repo (kiencx, suroso-69/f00m) or none linked, and the hosted `makefun.gg` dashboard URLs are not discoverable via search — no exact dashboard URL for any top-10 entry surfaced. **So nothing below is copied from a top-10 dashboard's code or pixels.**
-
-**What the brief IS built on (all public, all verified 5 Dec 2026):**
-- The full leaderboard taglines for ranks 1–50 (each tagline is the entrant's own summary of what the entry does — dense, and consistent across independent entries).
-- Entry pages on make.fun with dev scores / judge win rates (kiencx 96.6767% dev expected score, 20 wins / 0 losses; beni-1997 96.7%; suroso-69 96.4%; brisk-kestrel-93 96.4%).
-- Public GitHub repos of **sibling entries from the same design lineage** (same kit, same snapshot, same conventions — several of these entrants iterated through v1–v11 and their READMEs document the exact formulas, numbers and display patterns the taglines only hint at): `fynix39/token-radar` (radar-9, 289 rows), `razzaaq07/token-radar` (radar-3, 198 rows), `Billsmokes/Token-radar` (radar-2, 213 rows), `bayuanwar8/token-radar` (radar-4, 226 rows), `kacky000/launch-radar` ("Fathom", 193 rows), `4no33/token-radar` (radar-2, 198 rows), `veldopratama7-sudo/token-radar-20261127` ("Token Horizon", 197 rows), `JasonShenn/token-launch-radar`.
-- The dev.to build log "Patient Index" (198 rows, radar-2) and the agensi.io skill pages for the radar-2 lineage.
-- The bounty brief itself: board.json ≥100 rows, whole watchlist covered, each row with implied value AND a farm plan; dashboard with board, detail view per protocol, filter; 3 screenshots; judge compares dashboards pairwise, ranking by win rate.
-
-**Confidence rule used throughout:** numbers/formulas quoted with a source repo name are verbatim from that repo's README. Claims attributed to a named top-10 entry (kiencx, beni-1997, suroso-69, tzuhao-hung, brisk-kestrel-93, etc.) come from its leaderboard tagline or entry page only, and are labelled as such. Where a top-10 tagline is truncated or ambiguous, I say so rather than filling it in.
+- The leaderboard was fetched live on 6 Dec 2026 ~06:29 WIB (crawled 5 Dec 23:29 UTC): https://make.fun/bounty/token-radar-01/leaderboard — full top 50 with taglines.
+- Entrant profile pages were fetched for the new top entries (@swift-orca-68-9468, @gentle-otter-27, @meena1321, @jaym9x) and their entry pages (https://make.fun/s/01a22fa6-c8d4-7694-bb15-3e14a57cbdb6, https://make.fun/s/01a24779-eff7-7438-a4f5-bff94a88d791, https://make.fun/s/01a245d8-6f8c-71d7-9a5c-ee2e1f409471). **Entry pages carry no extra detail beyond the tagline** in the text fetch — no dev score, no numbers, no dashboard link. (Dev scores do appear in the search index for some older entries, e.g. @lexy 89.3219%, but not for the new top entries; they could not be retrieved.)
+- No top-10 dashboard is viewable and no top-10 repo is public — same wall as v2. Everything attributed to a named entry below comes from its tagline or profile only. Claims I infer from a tagline are labelled **INFERRED**.
+- Two free-LLM second opinions were obtained via the direct CoArena helper (9Router down 6 Dec 06:30 WIB, so no 9Router routing): gpt-6-luna on the ridge value model, gemini-3-8-flash on category-shrunk odds. No wallet address, key, credential or private prompt was sent. Both calls are quoted in §2–§3.
+- No source code is in this brief. Formulas and field names only.
 
 ---
 
-## (a) Costed farm plans / farm verdicts
+## 1. Leaderboard changes since 5 Dec 2026
 
-### The canonical plan shape (shared by nearly every entry)
+Fetched 6 Dec 2026 ~06:29 WIB. Top 10 on 5 Dec (per v2 research) was: kiencx, beni-1997, suroso-69, tzuhao-hung (#6), brisk-kestrel-93 (#9), grid-pulse (#7), icantcodefyi (#10), plus others. Top 10 now:
 
-Step counts vary by entry — 6 steps (fynix39 radar-9), 7 steps (razzaaq07, Billsmokes, 4no33, kacky000 Fathom), 8 steps (bayuanwar8 radar-4), 10 steps (suroso-69 Fieldglass v11; also budhiapr #40 "net-of-T-bill 10-step plans"), 11 steps (your-majesty #15), 3–12 steps (Patient Index) — but the **7-step template below is the common ancestor** (razzaaq07 / Billsmokes READMEs, quoted in substance):
+| Rank | Entrant | Entry (verbatim tagline) | Change |
+|---|---|---|---|
+| 1 | @kiencx | "Launch Radar v4: every value term fitted and tested held-out twice, token odds from the peers' record, integrity strip, costed farm verdicts" | unchanged |
+| 2 | @beni-1997 | "Token Radar v4: value and odds terms kept only if they pass two held-out tests, integrity strip, net-per-hour farm verdicts on 198 rows, every one of 758 protocols accounted for" | unchanged (profile: judge win rate 96.7%) |
+| 3 | @swift-orca-68-9468 | "Proper Eclipse" | **NEW in top 10** |
+| 4 | @suroso-69 | "Fieldglass v11: pre-token radar held to the snapshot's 40-protocol watchlist rule, never ranking bridges or staked forms of traded tokens; value and odds tested blind; costed 10-step farm plans" | unchanged (profile: judge win rate 96.4%) |
+| 5 | @gentle-otter-27 | "Meridian v6.3: calm 14-row Dark Obsidian cover, collapsible OOS cohort & scatter panel, 6-giant quarantine, 3-signal ridge k=64 (WF x2.37) & Brier 0.199, Compare-3 + What-If dossier" | **NEW in top 10** |
+| 6 | @meena1321 | "The Pre-Token Ledger — pre-token launch radar" | **NEW in top 10** |
+| 7 | @tzuhao-hung | "Token Launch Radar v10: a cleaner cover with the 758-protocol ledger on it, one self-check line, net waterfall per plan; blind miss x3.37 vs starter x4.81, walk-forward x2.92, fitted odds" | was #6, slipped one |
+| 8 | @jaym9x | "Pre-token radar v3b: fitted odds formula shown per row, held-out value model, costed farm plans, lean dossier" | **NEW in top 10** |
+| 9 | @grid-pulse | "Pre-Token Radar v7: every detail view plots the protocol on the size curve beside its held-out peers, value stepped down by its odds; sliders re-run every verdict" | was #7, slipped two |
+| 10 | @remajaremaspentil | "Token Launch Radar v2: fitted value + odds models, 198-row board, evidence dashboard" | **NEW in top 10** |
+| 11 | @brisk-kestrel-93 | "Token Radar: 758 protocols in four named lanes, 305 farmable, everything set aside priced at…" | was #9 — **fell out of the top 10** |
+| 12 | @icantcodefyi | "Token Radar v9: checked against the brief on the board, never-ranked giants named, growth and age shown entering through the odds, WAIT when last week broke the exit rule, CSV/JSON" | was #10, slipped two |
 
-1. **Fresh wallet, seed phrase offline** — under $3 gas, 5 minutes.
-2. **The category's main action** — supply, provide liquidity, bridge, stake, deposit margin, mint, buy cover (verb depends on the protocol's category) — with **capital by TVL tier: $50 / $100 / $150 / $250** and **gas priced by the main chain: Ethereum ~$12, Solana ~$0.05, major L2s ~$1, others ~$0.50**.
-3. **A second, different qualifying action** for the same protocol (borrow against the supply, swap in the pool, claim and restake rewards, close and reopen the hedge…), so the wallet shows more than a single deposit. (In some lineages this is a smaller position on the protocol's second chain, or its free points/quests tasks.)
-4. **One qualifying action each week** — about $2 gas, 10 minutes a week.
-5. **Hold for 30–60 days by age**, so the activity spans more than one snapshot.
-6. **Check the protocol's own points page; claim only from the link it publishes, never pay to claim.**
-7. **Keep a farm log** of the wallet, dates and transactions.
+Other notable moves in the top 50: #14 @kamal-agent "Launch Line Radar v2: launch value x fitted odds (Brier 0.211), honest ranges, 200-refit rank ranges, costed 10-step farm plans, 758 accounted for" (not in v2's top-50 notes — either new or previously below 50); #42 @budhiapr "TokenScope V6.4: double-gate comps & category-shrunk odds (0.184/0.192 Brier), 10/10 unscreened audit, 758 ledger, net-of-T-bill 10-step plans" (was #40, slipped two); #50 @kreutzx "Radar-7 re-entered as the final entry: the exact build that graded 958,843 (rank #36) — frozen models, readable dossier 668,697 B" — a frozen re-entry of an older build, i.e. an entrant concluding that re-submitting a known-good build beats iterating further.
 
-Variations that the top entries add on top of this template:
-- **fynix39 radar-9 (6 steps):** steps are derived from each protocol's own record (category, chains, TVL, age); **gas figures are fitted to the chain**; cost is **netted to the dollar = capital + every transaction's gas over the hold (2 to set up, 1 a week, 1 to exit)**.
-- **bayuanwar8 radar-4 (8 steps):** steps are **mechanism-aware** — the weekly action, the hold reason and the risk are written **per category** (curator, RWA, basis, restaking, lending, DEX, yield, bridge, staking, perps, prediction, stable, insurance, chain, payment), not one boilerplate for all rows.
-- **brisk-kestrel-93 lineage ("Undercurrent"):** "11 costed category playbooks" and "deposit-sized farm plans" — one playbook per category, sized by deposit tier.
-- **kacky000 Fathom:** `farmOf()` writes seven steps, each with a dollar cost and a time, and **picks the cheapest of the protocol's main chains** for gas.
-- **tzuhao-hung #6:** "net waterfall per plan" — the plan's detail view shows the value cascading down step by step (implied → expected → after fees → net). Exact waterfall line items not visible from the tagline (see open questions).
+### 1a. #3 @swift-orca-68-9468 — "Proper Eclipse" (judge win rate 96.5%)
 
-### What a costed row displays (fields to implement)
+- Profile: https://make.fun/u/swift-orca-68-9468 — joined 22 Nov 2026, 1 bounty entered (this one), 5 solutions, all of them token-radar entries. "Proper Eclipse" entered **1 Dec 2026**.
+- The entrant's earlier entries in the same bounty trace the lineage: "Launch Radar v15" (23 Nov 2026) — *"every value term fitted and tested held-out four ways, conformal intervals priced per kind, farm plans sized to minimum viable capital, token odds from the peers' record"*; "Acute Galaxy" (28 Nov); "Civil Node" (28 Nov); "Kind Meridian" (3 Dec). Then "Proper Eclipse" (1 Dec) jumped to #3 with a one-word tagline and no numbers at all.
+- Two things worth stealing from the lineage, not the tagline: **"tested held-out four ways"** (our bar is two-blind; four splits — plausibly LOO + walk-forward + k-fold + a time split — is a higher honesty bar the judge may be rewarding) and **"conformal intervals priced per kind"** (per-category conformal bands — see §5(g)). The "Proper Eclipse" tagline itself tells us nothing about the model; the judge evidently liked the dashboard, not the pitch. No public repo, no dev score retrievable.
 
-From fynix39 radar-9 + razzaaq07 radar-3 + bayuanwar8 radar-4, a costed row carries all of:
+### 1b. #5 @gentle-otter-27 — "Meridian v6.3" (judge win rate 96.4%)
 
-| Field | Definition (as the top entries define it) |
-|---|---|
-| `capital` | Deposit tier from TVL: $50 / $100 / $150 / $250 (per-row; larger TVL → larger tier) |
-| `gas_total` | Sum of gas over the whole hold: 2 setup tx + 1/week + 1 exit tx, each priced by the protocol's main chain |
-| `time_hours` | Explicit time budget in hours (setup + weekly actions + exit; razzaaq07 scenario uses **2 hours at $10/hour** as the time cost) |
-| `gas_share` | Gas as a share of the capital |
-| `min_capital` | **Minimum viable capital** — the smallest deposit at which gas is at most half the capital (fynix39) |
-| `implied / expected / P10 per $1 of farm cost` | The row's implied value, odds-weighted expected value, and P10 value, each divided by total farm cost — screening ratios, explicitly "never promised returns: no airdrop yield is invented anywhere" (fynix39) |
-| `value per hour` | Expected value per hour of farm time (fynix39); razzaaq07 reports net $/hour, e.g. best farm metalx-swap **+$24.19 net, $12.09/hour** |
-| `break_even_share` | **The fraction of the launch a farmer would need to capture to cover the farm's net cost** (fynix39); brisk-kestrel lineage calls this "break-even per protocol" |
-| `net` | Expected drop value minus fees (and, where applied, minus T-bill — see below) |
-| `verdict` | FARM / THIN / SKIP (see rules below) |
+- Profile: https://make.fun/u/gentle-otter-27 — joined 19 Nov 2026, 24 entered / 17 placed / 1 won ($28.20 paid out, mostly from news-image bounties). Entry page: https://make.fun/s/01a24779-eff7-7438-a4f5-bff94a88d791.
+- Full tagline, verbatim: *"Meridian v6.3: calm 14-row Dark Obsidian cover, collapsible OOS cohort & scatter panel, 6-giant quarantine, 3-signal ridge k=64 (WF x2.37) & Brier 0.199, Compare-3 + What-If dossier"*.
+- The version history on the profile is the real story — this entrant iterated in public all week, and the taglines document each step:
+  - "The Pre-Token Ledger" (25 Nov): *"Huber value & launch-odds terms kept only if they pass LOO and walk-forward tests, 758/758 audit strip, net $/h farm verdicts"*; v2 (25 Nov): *"browser-refitted Huber launch cap & Bayesian token-odds survival, double blind OOS gates, 758/758 ledger, net $/h farm plans"*; v3 (26 Nov): *"browser-refitted Huber launch cap & peer-hazard odds, 160 bootstrap refits, noise controls, pure-dilution ticket farm plans"*.
+  - "Meridian" (26 Nov): *"browser-refitted Huber launch cap & L2 survival odds, 160 bootstrap refits, closed-form concave D* ticket sizing, 758/758 ledger"*; v5.1: *"browser-refitted ridge k=64 launch cap (WF x2.37) & survival odds (Brier 0.199), 758/758 quarantine ledger, concave D* 10-step desk"*; v5.2.1: *"calm editorial dark radar, browser-refitted ridge k=64 (WF x2.37) & survival odds (Brier 0.199), 758/758 quarantine ledger, 10-step D* desk"*.
+  - v6 (5 Dec): *"warm editorial paper, 6-giant quarantine ledger, embedded cover scatter, refitted ridge k=64 (WF x2.37) & Brier 0.199, live split 10-step D* drawer"*; v6.1: *"airy warm editorial paper, 6-giant quarantine, OOS + embedded scatter, refitted ridge k=64 (WF x2.37) & Brier 0.199, farm plan column + 10-step D* dossier"*; v6.2: *"Dark Obsidian 1440px, 6-giant non-launch quarantine, 3-signal ridge k=64 (WF x2.37) & Brier 0.199, Compare-3 & live What-If 10-step dossier"*; v6.3 (5 Dec): as above.
+- Observations: (i) the model numbers **never changed across v5 → v6.3** — "WF x2.37" and "Brier 0.199" are identical in every tagline from 26 Nov to 5 Dec despite "refitted" appearing each time. Either the model was frozen and only the presentation iterated (plausible: the refit is deterministic, so refitting reproduces the same numbers), or the numbers are stale copy. Treat the numbers as the entrant's claim, not as fresh evidence each version. (ii) The iteration arc is presentation-first after v5: theme swings (dark → warm paper → Dark Obsidian), cover density (14-row cover), collapsible panels, Compare-3, What-If. The judge rewarded polish on top of a frozen model. (iii) "D*" / "concave D* ticket sizing" and "pure-dilution ticket farm plans" are that lineage's own farm-sizing language — **INFERRED**: D* is likely an optimal ticket size from a concave expected-value-vs-capital curve (bigger tickets dilute the share). No definition is public. (iv) "survival odds" / "peer-hazard odds" / "Bayesian token-odds survival" — a hazard/survival framing of the odds (probability of launching given survival without a token so far), distinct from our cohort-rate blend. See §3.
+- The same entrant's early name, "The Pre-Token Ledger", is also @meena1321's #6 entry name (§1c). **INFERRED**: coincidence of a generic name, or a shared lineage/kit default — unverified either way; do not assume a connection.
 
-### The cost scenario — stated, not hidden
+### 1c. #6 @meena1321 — "The Pre-Token Ledger — pre-token launch radar"
 
-The entries state one scenario up front and note that **the verdict changes if the scenario changes** (razzaaq07). The most fully specified one (razzaaq07 radar-3):
+- Profile: https://make.fun/u/meena1321 — joined 18 Nov 2026, **265 entered / 179 placed**, 0 won, $0 paid out — a high-volume entrant across dozens of bounties (mostly one-liners and games). GitHub account `meena1321` is linked on the profile, but **no token-radar repository for this entrant surfaced in search**, and the profile's solution list (252 shown) does not visibly include the token-radar entry in the fetched text — its entry date is not recoverable from the profile crawl.
+- The tagline is the whole public record: no numbers, no features, no version. A bare-name entry at #6, next to two number-dense entries, suggests the judge is scoring the dashboard itself rather than the tagline — or that this entry's dashboard is strong in ways the tagline does not advertise. Nothing to copy except the reminder that tagline density is not the ranking.
 
-- **Airdrop pool = 10% of the implied value.**
-- **An active farmer's points are worth 25× a passive deposit of the same size.**
-- **Cost = 8 transactions at the main chain's gas + 2 hours at $10/hour.**
+### 1d. #8 @jaym9x — "Pre-token radar v3b" (judge win rate 96.4%)
 
-bayuanwar8 radar-4 instead nets at **$1,000 capital and a 10% airdrop share**, and the dashboard **recomputes verdicts live at other capitals ($1K / $10K / $100K) and airdrop shares (5% / 10% / 20%)**, with a **sensitivity table of the net at every size and share** in the detail view. (grid-pulse #7 goes further: "sliders re-run every verdict".)
-
-**T-bill comparison (the opportunity-cost line):** several top entries net the farm against a risk-free alternative — bayuanwar8: "slice minus fees **minus the 4% T-bill**"; sunny-fox #28: "plans sized per protocol, **net after costs and T-bills**"; budhiapr #40: "net-of-T-bill 10-step plans"; canyong #30: "unified T-bill net". Implementation: subtract ~4% annualised T-bill return on the deployed capital over the hold period from the expected net before taking the verdict. This is the single most repeated "extra" cost term beyond gas.
-
-### How the verdict is computed
-
-**fynix39 radar-9 rule (netted at the P10 of the row's value range — the low end of the band, not the point estimate):**
-- **SKIP** if gas alone exceeds the capital, OR the P10 launch is under **$1M implied**.
-- **THIN** if gas is over half the capital, OR the P10 launch is under **$10M implied**.
-- Otherwise **FARM**.
-- Result on the snapshot: **farm 61 / thin 166 / skip 62** (of 289 rows).
-
-**razzaaq07 radar-3 rule (scenario above):** verdicts **WORTH IT / MARGINAL / SKIP**; only **12 of 198 rows clear their costs (2 WORTH IT, 10 MARGINAL, 186 SKIP)**. The board's top is not the best farm: **Steakhouse Financial nets −$20.49** (its $2.75B TVL means a $150 position is a rounding error of its implied value), while the best farm by net is **metalx-swap (+$24.19, $12.09/hour)**.
-
-**bayuanwar8 radar-4 rule:** FARM / THIN / SKIP at $1,000 capital, 10% share: **188 farm / 26 thin / 5 skip** (of 219 rows at that capital — note how verdict mix depends on the capital tier chosen; at small capital most rows fail, at $1,000 most pass).
-
-**beni-1997 #2 (from tagline):** "net-per-hour farm verdicts on 198 rows" — the verdict is expressed as net $/hour, i.e. the ranking metric for farming is value per hour, not value per dollar.
-
-**icantcodefyi #10 (from tagline):** adds a fourth verdict, **WAIT — "when last week broke the exit rule"**: if the protocol's 7-day TVL change breaks a stated exit rule (last week negative / momentum broken), the verdict is WAIT rather than FARM, even if the economics clear. This is the only top-10 entry whose verdict has a time/momentum gate; the exact exit-rule threshold is not visible from the tagline.
-
-**brisk-marten-17 #19 (from tagline):** "costed plans netted of expected loss" — the net subtracts an expected-loss term (probability-weighted downside), not just fees.
-
-**northpier-research #24 (from tagline):** "deposit-tier farm plans" + "2D farm matrix" — plans are presented per deposit tier, and a two-dimensional matrix (presumably capital tier × airdrop share, or capital × horizon) shows the verdict across the grid.
-
-### Board vs detail view
-
-- **Board:** verdict badge per row (FARM/THIN/SKIP), plus net and/or net-per-hour as sortable columns. bayuanwar8's board shows "an implied-value band on every row and farm verdicts that recompute live at other capitals/shares".
-- **Detail view:** the full plan (all steps with per-step cost and time), the waterfall/net breakdown, the sensitivity table (net at every capital × share), the break-even share, min viable capital, and the per-$1 / per-hour ratios. fynix39: detail view also shows the row's implied, expected and P10 values per $1 of farm cost and per hour.
-- **Portfolio planner / farm book (a separate view, not per-row):** fynix39's planner takes a **capital budget + hours/week available** and picks the set of farms that **maximises expected value per dollar of farm cost**, skipping rows the P10 verdict marks SKIP, showing total capital, total weekly time, total expected value and P10 economics; the choice is deterministic (same budget → same plan). brisk-marten-17 #19 calls the same thing "a farm book that places your budget"; brisk-kestrel's Undercurrent lineage has a "budget-and-hours plan" plus a "crowding flag" (a flag for farms too many others are likely crowding into).
-- **Dashboard rule (razzaaq07):** "The dashboard shows the plan exactly as `board.json` states it, never regenerated, so the page and the board cannot disagree." (kacky000 Fathom does the opposite by design — one shared model file, see §4 — but the point is the same: page and board must provably agree.)
-
-### Worked example rows (real numbers from the public repos)
-
-1. **metalx-swap (razzaaq07 radar-3):** best farm by net — **+$24.19 net, $12.09/hour** under the 10%-pool / 25×-points / 8-tx + 2h-@$10 scenario. Verdict WORTH IT.
-2. **Steakhouse Financial (razzaaq07 radar-3):** board #1 by implied value ($14.1M in that model's scaling) but **nets −$20.49** — verdict SKIP-equivalent, because $150 of capital against $2.75B TVL captures a negligible share.
-3. **Steakhouse Financial (bayuanwar8 radar-4):** board #1 at **$104.2M implied** (different model scaling — see §b on why implied values differ across entries); at $1,000 capital / 10% share it is one of the 188 FARM rows. Same protocol, opposite farm verdict at a different capital tier — which is exactly why the capital-tier sensitivity table exists.
+- Profile: https://make.fun/u/jaym9x — joined 16 Nov 2026, 22 entered / 14 placed, $4 paid out (a PNG-compression bounty, 9th place). Entry page: https://make.fun/s/01a245d8-6f8c-71d7-9a5c-ee2e1f409471.
+- Lineage: "Pre-token radar" v1 (2 Dec): *"value fitted on priced peers, held-out terms, costed farm plans"*; v2 (2 Dec, entered twice): *"every term fitted and tested held-out twice, noise controls that fail, costed farm plans"*; v3 (4 Dec): *"fitted odds formula shown per row, held-out value model, costed farm plans"*; v3b (5 Dec): *"…lean dossier"*.
+- The distinctive feature is **"fitted odds formula shown per row"** — the odds are not a black-box number; each row displays the formula that produced it. That is a presentation idea, not a model idea, and it is cheap for us: our odds are a blend of a table cell and a logistic with published coefficients — showing the arithmetic per row is a small dashboard addition. "Lean dossier" (v3b vs v3) suggests the v3b change was shrinking the dossier — plausibly a response to dossier size caps or judge readability. Our v2 dossier is 884,311 B of a 1,572,864 B cap with 51,788 B of text of a 65,536 B cap — we have headroom, but the direction (leaner is better) is noted.
 
 ---
 
-## (b) Token-odds model
+## 2. Ridge value models — can a 3-signal ridge beat our curve-only model?
 
-### What is modelled
+### 2a. What "3-signal ridge k=64" plausibly is
 
-The modelled quantity is a **cohort rate, not a launch date**: the share of protocols *like this one* that already have a token. fynix39 states it explicitly: "The odds are a cohort rate — the share of protocols like this one that already have a token — **never a launch date: the snapshot has no launch dates, so no launch clock is built and none is claimed.**"
+Ridge regression is OLS with an L2 penalty: it minimises squared error plus k × (sum of squared coefficients), which shrinks every coefficient toward zero. The shrinkage is the whole point on n=128 comps: extra signals get *small* weights instead of the wild weights OLS would give them, so they can add a little signal without blowing up out-of-sample. "k=64" is the penalty strength — but **k has no meaning without the feature scaling** (standardised features vs raw logs change what k=64 does by orders of magnitude), so the number is not reproducible from the tagline and should not be copied as a constant.
 
-Framings used across entries (all consistent with a cohort rate, differing only in words):
-- **"Odds a token ever lists"** — europa-nova #31: `launch value × odds a token ever lists × own-token share` (the third factor, own-token share, adjusts for the protocol's own token vs wrapped/staked forms).
-- **"2-year odds"** — jagdish #41: "Brier-tested 2-year odds" (probability of a token within 2 years, scored by Brier).
-- **"Launch odds given no token so far"** — your-majesty #15.
-- **"Launch odds that fall with age"** — behzad-khanlar #16 (note: this contradicts the fitted age gradient in fynix39/razzaaq07, where the token rate *rises* with age — see the age table below; the "falls with age" framing is that entry's own claim, likely modelling hazard of *ever* launching conditional on not having launched yet, i.e. survival-style odds. Treat as an open modelling choice, not settled fact.)
-- **"Token odds from the peers' record"** — kiencx #1's tagline; canyong #30: "peer-record odds".
+The three signals are not named anywhere public. **INFERRED** candidates, restricted to fields the sealed snapshot actually carries (TVL, 7-day growth, age/listing date, chain count, category, market cap for comps): the most plausible trio is **log TVL + 7-day growth + log age** — the same three our v1/v2 tested as OLS terms and rejected — or **log TVL + growth + a category term** (category dummies or a shrunk category multiple). A fourth possibility is log TVL + growth + log chain count. Fees/revenue would be the obvious third signal in live data, but the snapshot does not carry fees or revenue, so a sealed-snapshot ridge cannot use them.
 
-### Features that enter the odds
+Why ridge could beat our curve-only model *without* overfitting, in principle: our v2 tests showed growth and the LST dummy *did* beat the curve on both blind tests, but by less than the 0.01 noise margin (CV +0.007, WF +0.022 at best), so we dropped them. A ridge does not face a keep/drop cliff: it keeps those terms at shrunk weights, harvesting the small real signal our margin rule discards. If the true gains are ~0.01–0.02 in log10 RMSE, a ridge could plausibly turn our WF 0.9258 into ~0.90–0.91 — a real but small gain, worth roughly a 5–8% reduction in blind miss (×3.10 → ~×2.9), **not** the ×2.37 Meridian claims.
 
-Two designs dominate, both fitted on the **532 dated protocols** in the snapshot (those with a listing date, excluding exchanges and versioned pools; **262 already have a token, global rate 49%** — fynix39):
+### 2b. The ×2.37 claim — metric confusion is the first thing to check
 
-**Design 1 — empirical table, age-matched (razzaaq07 radar-3, shipped):**
-`odds = mean(age-bucket token rate, category token rate read among protocols of the same age band)`, shrunk toward the band's own rate when the cell is small, clamped to **5%…95%**.
-- Why age-matched: "A young category must not drag an old protocol down — Risk Curators launch only 13% of the time overall, but among 1–2-year-old Risk Curators the rate is 21%, and the age band itself is 36%, so **Steakhouse Financial (543 days, Risk Curators) carries 29% odds**, not 13% and not 85%."
-- Key empirical fact the table encodes: **TVL looks predictive alone (the biggest protocols launch most often) but adds nothing once age is known — the size gradient is the age gradient.**
+Our numbers and Meridian's may not be the same statistic. Our WF blind miss ×3.10 is the **median** absolute log error as a multiple; our WF log10 RMSE is 0.9258, and 10^0.9258 ≈ 8.4 as an RMS multiple. Other entries' "walk-forward ×2.27 / ×2.30 / ×2.58" read as median-miss multiples (the same family as our ×3.10), and Meridian's ×2.37 sits in that family — but it is **not verifiable** which statistic it is, over how many walk-forward folds, or on which comp set (128 comps? 118? one-per-ticker?). A ×2.37 median miss against our ×3.10 would be a large genuine gain; a ×2.37 computed on a different comp set, a single favourable cutoff, or a different statistic would not be. v3 must report its own numbers in both statistics (median miss **and** RMSE) on stated folds so the comparison is checkable, and must not claim to have beaten ×2.37 unless the statistic matches.
 
-**Design 2 — 50/50 blend of table + logistic regression (fynix39 radar-9, shipped):**
-- Half 1: the protocol's **category-and-age cell rate, shrunk toward its age bucket's rate (five protocols' worth)** so a thin cell cannot swing the board on one protocol.
-- Half 2: a **logistic regression on four standardised features — log TVL, log age in days, 7-day growth, log chain count — L2 λ=1, fitted by Newton-Raphson**. Published coefficients: **intercept −0.07; weights +0.20 log TVL, +0.63 log age, −0.28 growth, +0.07 log chains.**
-- The blend was adopted because it beats the table on three out-of-sample splits on both metrics; the logistic alone loses leave-one-out to the table and is overconfident on newer protocols.
-- **kacky000 Fathom** uses the logistic alone: features **TVL, years on record with no token, 7-day TVL growth**, scored by five-fold Brier.
+### 2c. How a ridge must be tested honestly (two-blind, plus the ridge-specific rules)
 
-**Age gradient (fynix39, empirical table):** token rate rises with age — **0–180 days 26%, 180–365 days 37%, 365–730 days 36%, 730–1100 days 56%, over 1100 days 81%**. Within a bucket it varies by category: **young Risk Curators launch at 14%, old Lending protocols at 88%.**
+1. **Nested selection of k.** k must be chosen inside the training folds (inner CV or inner walk-forward), never by looking at the outer test folds. Choosing k on the same walk-forward folds you then report is test-set reuse — the single biggest trap (see second opinion below).
+2. **Identical folds for ridge and curve-only.** Same LOO folds, same walk-forward cutoffs (v2: 40/55/70% of the 95 dated comps), same comp set, same target. Otherwise the comparison is meaningless.
+3. **Two-blind, as before, plus a noise margin.** A term/signal stays only if the ridge beats the curve on LOO **and** walk-forward by more than the margin (v2: 0.01 log10 RMSE). A ridge that wins LOO and loses WF is the same failure our OLS age term showed (CV 0.9212 / WF 1.0482).
+4. **Placebo.** The v2 placebo (another protocol's growth) must still fail both tests under the ridge. A ridge that "passes" a placebo is fitting noise.
+5. **Report the paired difference with uncertainty.** n=128 (95 dated) makes the standard error on a WF median large; a ×3.10 → ×2.90 move is inside plausible noise and must be reported as such, not as a breakthrough.
+6. **Standardisation inside each fold.** Means/standard deviations for the ridge features must be computed from the training fold only, or the fold leaks.
 
-### Fitting / validation the top entries show
+### 2d. Traps specific to this snapshot
 
-- **Brier score is the headline odds metric everywhere.** Base rate Brier is **0.250** (leave-one-out) / 0.326 (walk-forward) in razzaaq07's scoring.
-  - razzaaq07 age-matched table: **LOO Brier 0.211, walk-forward 0.286** (vs base 0.250 / 0.326). Full signal table (LOO / walk-forward): age bucket 0.213/0.287 kept (strongest single signal); category rate 0.245/0.345 not kept; age-matched category **0.211/0.286 kept**; chain count 0.255/0.316 rejected; TVL band 0.251/0.329 rejected.
-  - fynix39 blend: **LOO Brier 0.2124 / log loss 0.6154; time-split Brier 0.2203 / log loss 0.6320; 5-fold CV Brier 0.2127 / log loss 0.6175** — beats the empirical table (0.2163/0.2850/0.2180) and the logistic alone (0.2229/0.2686/0.2221) on all three splits. LOO refits both components per fold (532 folds); the time split fits on the older half by listing date and tests the newer half; 5-fold CV uses seed 20261126.
-  - Other published Brier numbers: **TokenScope V6.4 (budhiapr #40): 0.184/0.192** ("double-gate comps & category-shrunk odds"); **jonikemod: 0.203 vs 0.250 base** ("odds cross-fitted, Brier 0.203 vs 0.250 base").
-  - **AUC** is quoted instead by two entries: yesterdaygo "token odds CV **AUC 0.727**"; hazel-orca-41 Meridian "launch odds (**AUC 0.757**)".
-- **Held-out tests are always twofold, and terms must pass both:** leave-one-out over all comps AND a chronological walk-forward (fit on older half by listing date, test newer half; fynix39 runs five cutoffs at 30/40/50/60/70% of dated comps and takes the median of the five folds' medians). fynix39's two-blind term test adds a **0.01 noise margin** and tests each term in **both framings** (removing it from the full model, and adding it alone to the curve-only model) — a term is kept only when **all four deltas clear the margin**.
-- **Placebo / noise control must FAIL:** razzaaq07's control is "growth of another protocol" — it *improves* leave-one-out (1.137 vs 1.202 baseline) but fails walk-forward (1.210) and is rejected, with the explanation that every protocol's week moves with the market. canyong #30: "**2/2 placebos rejected**". your-majesty #15: "every term (and a noise control) tested blind twice". haru-selemon #18 / tuannhm04 #23: "every term and a placebo tested held-out".
-- **Calibration display:** fynix39 shows the blend table (above) and the age-bucket rates; razzaaq07 prints the P25–P75 range honesty check (51% of real market caps fall inside it leave-one-out, 52% walk-forward — "honest is about one half").
+- **Age and growth failed as OLS value terms in v2's tests** (age breaks walk-forward in every variant swept; growth helps by less than the margin). A ridge does not repeal those results — it only shrinks them. If the ridge's extra signals are age + growth, expect a small gain at best, and demand the two-blind proof.
+- **Category dummies at n=128.** There are ~20+ categories among 128 comps; most categories have <8 comps. Unshrunk dummies are noise; heavily shrunk dummies are nearly the curve. A category term only earns its place as a *shrunk* family factor (cf. bayuanwar8's per-category factor capped 0.5×–2.5×, and Abdududu's category multiple shrunk toward the global median with k=3 — §6).
+- **Huber vs ridge.** Meridian's own lineage used a Huber launch cap before switching to ridge k=64 with identical reported numbers (WF ×2.37 in both eras is not visible — Huber-era taglines carry no WF number; the ×2.37 appears only from v5.1, the ridge era). A Huber (robust) loss is arguably the more honest choice on this data: the comp set has known outliers (bayuanwar8 trims 11 outliers >~30× off the line by name). If v3 tries a robust fit, test Huber and ridge side by side on identical folds.
 
-### How odds change the displayed value
+### 2e. Second opinion — gpt-6-luna via direct CoArena helper, 6 Dec 2026
 
-- **Ranking is by odds-weighted (expected) value, not raw implied value.** Formulas as published:
-  - fynix39: `expected = implied × launch_odds` (and the board is ordered by expected value).
-  - kacky000 Fathom: `implied value = launch value × launch odds`.
-  - razzaaq07: `implied = fitted × growth × maturity × odds` (odds multiplied in directly).
-  - grid-pulse #7: "value stepped down by its odds".
-  - griffin #37: "launch price × fitted token odds".
-  - europa-nova #31: `launch value × odds a token ever lists × own-token share`.
-- The detail view shows the **decomposition**: implied value, odds, and expected value as separate numbers, so a reader can see how much of a row's rank comes from size vs likelihood. (razzaaq07's board top: Polymarket International $17.6M implied, $320M TVL, **78% launch odds** — the odds are printed on the row.)
-- **Value-model terms that FAILED and were dropped — this is the most important finding for our v1:** in both fynix39 and razzaaq07, **7-day growth, age/maturity, chain count and the category effect all fail the two-blind test as value terms and are removed from the value model**. fynix39: "maturity helps leave-one-out by 0.070 when removed from the full model but hurts walk-forward by 0.018, the effect hurts both tests outright, growth clears neither test by more than the margin, and the chain term changes nothing — so the board prices on the fitted curve alone." razzaaq07's term table (median absolute log error, LOO / walk-forward): size curve **1.202 / 1.024 kept**; +growth 1.208/1.171 not kept (hurts both); +age 1.215/1.006 not kept (helps walk-forward, hurts LOO); +chain count 1.247/1.026 not kept; +category ridge-16 1.226/0.942 not kept; +category ridge-64 1.168/1.020 not kept (walk-forward gain within noise). **Age and growth enter the model through the odds, not through a multiplier the blind test rejected** (fynix39). Our v1's value model (log10 mcap from TVL + 7d growth + age + liquid-staking dummy) is exactly the construction the top entries tested and rejected — we need to run the same two-blind test on our terms and be prepared to drop growth/age/dummy from value and move them into odds.
-- **For reference, the surviving value curves** (all log-log OLS fitted on the snapshot's own traded comps, on every run — never hardcoded):
-  - fynix39 radar-9: `log(mcap) = 6.96 + 0.52 × log(TVL)`, R² 0.19, n=128 comps.
-  - razzaaq07 radar-3: `fitted = exp(7.9295 + 0.4617 × ln(TVL))`, R² 0.144, n=118.
-  - bayuanwar8 radar-4: `log10(mcap) = 7.187 + 0.514 × log10(TVL / $100M)`, n=108 after a robust two-pass trim that sets aside 11 outliers >~30× off the line (Rain, xDAI Stake Bridge, Concentrator, Bitway Earn, Aave V2, Mantle Bridge, Gravity Bridge, Kava Lend, Obol, BiFi, FlokiFi Locker — listed by name in the Research note, not hidden). Plus a per-category family factor (shrunk mean log-residual off the curve, capped 0.5×–2.5×), TVL carried two weeks ahead at its 7-day rate, seasoning 0.70× at launch to 1.15× at 18 months, and a watchlist sibling of a traded token halved.
-  - Note the **implied values differ wildly across entries for the same protocol** (Steakhouse Financial: $14.1M razzaaq07, $104.2M bayuanwar8, $313.9M Patient Index radar-2, $520.7M Billsmokes) because some quote implied value *before* odds and some *after*, and because multiples vs fitted curves differ. Our brief should state which one our board ranks by. The judge seems to reward the *validation story* (blind miss numbers) more than any particular level.
-- **Blind-miss numbers the top entries print on the cover** (median absolute log error, expressed as a multiple ×):
-  - tzuhao-hung #6: **blind miss ×3.37 vs starter ×4.81, walk-forward ×2.92**.
-  - fynix39: LOO median |log error| 1.35 (**×3.8**), 33% within 2× — vs flat per-category median 1.63 (×5.1), 20%; random-half split 1.31, 30% within 2×; walk-forward 1.13, 32% within 2×. Curve-form contest: log-log line 2.66 vs quadratic 2.69 vs per-category median 3.34 (sum of the two medians).
-  - bayuanwar8: LOO **×3.15 vs ×5.22** flat multiple, 47.1% of real caps within 3× vs 33.6%; time split (fit 36 pre-2024, test 80 newer) ×3.53 vs ×5.24.
-  - fikril07 #22: "full price graded **LOO ×2.99 and walk-forward ×4.10**".
-  - canyong #30: "**×2.27 walk-forward** value … (200 refits, s.e. …)".
-  - fable-5-5 #33: "walk-forward **×2.58**".
-  - jagdish #41: "fitted value (**×2.34 held-out vs ×5.00 flat**)".
-  - brisk-kestrel Undercurrent lineage: "walk-forward **×2.30 vs ×4.77 flat**".
-  - Also quoted: chadmcclure368-max "Ridge-96 … Judge win rate 94.5%"; hazel-orca Meridian v4 "2-test CV on valuation (**LOO 2.96× / WF 2.15×**)".
-- **Uncertainty ranges per row:** every row carries a **conformal 80% interval** priced per category from LOO residuals (80th percentile of |log error|, finite-sample corrected; global percentile where a category has <8 comps) — fynix39, blind coverage **82% on 128 held-out comps** vs the 80% target; RWA sharpest (half-width 0.88, 89% coverage), Canonical Bridge weakest (50% on 8 comps, even with the widest half-width). Plus **bootstrap rank/value ranges**: the curve refit **200 times** on bootstrap resamples (seeded, byte-identical); every row carries its **p10–p90 rank range and p10–p90 implied-value range**. razzaaq07 instead prints a P25–P75 range (×0.32 to ×3.82 of the point value).
+Asked: with n=128, what 2nd/3rd signals plausibly add signal beyond log TVL; how must k be chosen; biggest overfitting trap; what validation to demand. Verbatim (abridged only by removing nothing material):
+
+> "1. **Plausible extra signals:** lagged protocol fees/revenue and lagged TVL growth — both measured as of the forecast date.
+> 2. Choose ridge (k) using **nested chronological validation** within each training window; standardize there too. (k=64) has no meaning without the feature scaling.
+> 3. Biggest trap: trying many signals and penalties on the same walk-forward folds, then reporting the best result. That turns 'walk-forward' into a repeatedly reused test set.
+> 4. Demand point-in-time data, a locked final chronological holdout, identical folds for ridge and TVL-only, and uncertainty on the paired error difference; include failed and delisted protocols."
+
+Assessment of this opinion: points 2–4 agree with §2c and strengthen it (nested k, identical folds, paired uncertainty, locked final holdout — the locked-holdout idea is new and worth adopting: hold out the newest ~20% of dated comps entirely, touch them once). Point 1 is **partly unusable here**: fees/revenue are not in the sealed snapshot, and "lagged TVL growth" is not available either (the snapshot carries only the current 7-day growth, not a history). The usable residue of point 1 is: the only growth signal available is the 7-day figure, and it must be treated as measured at the forecast date — which, on a single frozen snapshot, it is not (it is measured at snapshot date, after some comps' listings). That is a look-ahead caveat v3 should state, not hide. A first CoArena call on this question hit the token cap mid-answer and was retried once with a shorter prompt; the retry is the opinion quoted above.
 
 ---
 
-## (c) 758-protocol ledger
+## 3. Category-shrunk odds / double-gate comps — can our Brier 0.2037 move toward ~0.19?
 
-### The accounting identity
+### 3a. What the terms plausibly mean (INFERRED — no public definition exists)
 
-Snapshot: **758 protocols** (DefiLlama, 2026-11-14). **342 record no token**; of those, the **watchlist is 40** (TVL ≥ $50M, no token). The board ranks only the rankable subset (193–289 rows depending on the entry's exclusion rules). The ledger accounts for the rest. Three published breakdowns:
+- **"Category-shrunk odds"**: the category component of the odds is shrunk toward a broader rate instead of being taken raw. Our v2 already does a version of this (age×category cell shrunk five protocols' worth toward its age-bucket rate). The stronger form is empirical-Bayes / hierarchical shrinkage of category log-odds toward the global (or bucket) rate, with the shrinkage strength fitted or set by cell size — the same idea as Abdududu's category multiple shrunk toward the global median with k=3 (§6). The claim's Brier 0.184/0.192 is presumably LOO / walk-forward (two numbers, same pattern as our 0.2037/0.2565 and fynix39's 0.2124/0.2203).
+- **"Double-gate comps"**: two readings, both plausible, neither verifiable:
+  - (a) **Two-stage comp filter:** gate 1 — a protocol must pass an eligibility/survival gate (e.g. TVL floor, age floor, still active) before it can be a comp; gate 2 — among survivors, the launch rate is read from peer cohorts. I.e. the odds are computed only over comps that passed both gates, so dead/never-launchable protocols stop dragging the rates down.
+  - (b) **Two-key matching:** a comp counts only if it matches on *two* keys (e.g. same category **and** same age band, or same category **and** same TVL band) — a stricter version of our age-matched category table, where the cell is category × age × size and the shrinkage does the work when the cell is thin.
+  - Either way the implementable core is: **stricter comp selection + stronger shrinkage**. v3 should test (b) directly (it is a table variant) and test (a) as an eligibility gate on the odds pool (e.g. exclude protocols below a TVL/age floor from the odds fit, then check Brier on the same held-out set).
 
-**fynix39 radar-9 (289 ranked):**
-| Lane | Count |
-|---|---|
-| Ranked | 289 |
-| Live-token (already trade) | 416 |
-| Excluded — exchanges | 42 |
-| Excluded — versioned pools | 11 |
-| **Total** | **758** |
+### 3b. The gap, stated honestly
 
-"The audit section lists every one of the 53 excluded protocols with its reason, so all 342 pre-token protocols are accounted for."
+Our blend: LOO 0.2037 / WF 0.2565. Budhiapr's claim: 0.184/0.192. The LOO gap (0.020) is plausible; the **walk-forward gap (0.065) is the suspicious one** — our WF Brier degrades badly (0.204 → 0.257) while theirs barely moves (0.184 → 0.192). Two explanations compete: (i) their odds are genuinely more temporally stable (e.g. a fixed-horizon framing — see below); or (ii) their walk-forward is computed differently (different cutoffs, different pool, or leakage — e.g. features computed at snapshot date rather than at listing date, which flatters later folds). v3 cannot distinguish these from the tagline. What v3 *can* do is attack its own WF degradation, because that is where most of the gap lives.
 
-**razzaaq07 radar-3 (198 ranked):**
-| Lane | Count |
-|---|---|
-| Ranked · watchlist | 40 |
-| Ranked · early, below the floor | 158 |
-| Pre-token · excluded as wrapped / staked / bridged / CEX | 144 |
-| Token trades · priced comp | 118 |
-| Token recorded · no usable cap or out | 298 |
-| **Total** | **758** |
+### 3c. Candidate improvements, ranked by expected value and testability
 
-Excluded pre-token split: CEX 42, wrapped category 86, versioned 11, wrapped word 5. Live-token not in the comps: CEX 14, versioned 67, wrapped category 64, no usable cap 153.
+1. **Stronger / tuned shrinkage of thin table cells (testable, cheap, S).** Our shrink is "five protocols' worth toward the bucket rate", fixed. Sweep the pseudo-count (e.g. 2, 5, 10, 20) and the shrink target (bucket rate vs global rate vs category rate) under LOO + WF, with the choice made on inner folds. Thin age×category cells are where our table is noisiest; this is the lowest-risk move and the most direct reading of "category-shrunk".
+2. **Calibration by fifths on out-of-fold predictions (testable, cheap, S).** Precedent: suroso-69 Fieldglass v8w tagline — *"calibration by fifths"*. Method: split held-out predictions into fifths by predicted odds, replace each prediction by its fifth's observed rate (or fit isotonic/Platt on out-of-fold predictions), and score the calibrated predictions on a *separate* held-out set (nested, or the locked holdout). Trap: fitting the calibration on the same predictions you score is leakage; it must be nested. Expected gain: small (our blend is probably already roughly calibrated — check the calibration curve first; if the curve is flat, skip this).
+3. **2-year odds framing (testable, medium, M — highest upside, changes the meaning).** Reframe the target as "token within 2 years of listing" instead of "ever". This directly attacks the right-censoring problem: in our "ever" framing, young protocols with no token are labelled negative simply because they have not launched *yet*, which biases the young buckets down and makes walk-forward unstable (the future keeps relabelling today's negatives as positives). Precedent: jagdish #41 — *"Brier-tested 2-year odds"*. Cost: protocols younger than 2 years with no token become censored (excluded or down-weighted), shrinking the fit pool; and the board's odds must be relabelled honestly ("2-year odds", not "ever"). The Brier numbers would no longer be comparable to our v2's — v3 must report both framings side by side if it switches.
+4. **Category dummies in the logistic (testable, cheap, S — likely to fail).** Our logistic has 4 features; adding category dummies adds ~20 parameters on n=383. The table half of the blend already carries the category signal, so the dummies mostly duplicate it at higher variance. Test it (it is one line), expect it to lose the two-blind test, and report the loss.
+5. **Chain-count bands / extra logistic features (testable, cheap, S).** Log chain count is already in; bands (1 chain / 2–3 / 4+) add little. TVL bands were rejected in razzaaq07's signal table (LOO 0.251 / WF 0.329). Low priority.
+6. **Blend-weight tuning (testable, cheap, S).** Our 50/50 is fixed. Sweeping the blend weight (table vs logistic) on inner folds might buy 0.002–0.005. Cheap; do it as part of the shrinkage sweep, not as a headline.
 
-**kacky000 Fathom (193 ranked):** `ledgerOf()` puts each of the 758 in exactly one of **ten groups**: 193 ranked (40 watchlist, 134 below its floor, **19 above it** — i.e. pre-token protocols above the $50M floor that are rankable but not on the house watchlist, a subtlety worth naming), 119 already trade and become comparables, the rest set aside for a stated reason.
+### 3d. Second opinion — gemini-3-8-flash via direct CoArena helper, 6 Dec 2026
 
-**Billsmokes radar-2 (213 ranked):** 758 → 342 no token → 40 watchlist → 213 rows; **37 removed below the floor**: exchanges 15, versioned pools of another protocol 9, products whose own name says they are a wrapped or staked derivative 12, one exchange-branded protocol.
+Asked: what the two terms plausibly mean; which candidate most likely moves Brier 0.20 → 0.19 without overfitting; what trap would make 0.184 unbelievable. Verbatim (point 3 truncated mid-sentence by the model itself; the reasoning trace completes it):
 
-**brisk-kestrel-93 #9 (from tagline):** "758 protocols in **four named lanes, 305 farmable**, everything set aside priced at…" — four named lanes (names not visible from the truncated tagline) and a **305 farmable** count, i.e. that entry's ledger distinguishes a *farmable* lane larger than its ranked board. Its earlier "Undercurrent" lineage says "758/758 filed in lanes, **183 no-launch floor kept apart**" — a lane for protocols kept apart by a no-launch floor (too small / too new to rank). The truncated "everything set aside priced at…" most plausibly means every set-aside protocol is still shown with the value it *would* have (priced at its implied value / at cost / at zero) — **not verified; see open questions.**
+> "1. **Double-gate comps:** A two-stage hurdle/filtering process using comparable protocols (comps) — e.g., Gate 1 checks if the protocol meets minimum survival/traction thresholds, and Gate 2 predicts token launch conditional on passing Gate 1 based on peer cohorts. **Category-shrunk odds:** Empirical Bayes or hierarchical shrinkage of category-specific log-odds toward the global sample base rate to handle sparse category counts.
+> 2. **A 2-year time-window framing.** Predicting 'ever' conflates right-censoring with negative outcomes (younger protocols are labeled negative simply because they haven't launched *yet*). A fixed horizon fixes this temporal label drift, which is the primary reason your walk-forward Brier degraded from 0.204 to 0.257 while your rival's remained stable at 0.192.
+> 3. **Temporal feature/target leakage (look-ahead bias):** Calculating features (such as TVL, 7-day growth…" [truncated; reasoning trace: features computed at snapshot date rather than as of each protocol's listing date, and the 'ever' label incorporating future launches]
 
-**Why the exclusion rule matters (the story every top entry tells):** the first run of the Patient Index ranked **binance-staked-eth #1** — a staked-ETH product whose token already trades in wrapped form. The fix is a product rule applied *before* ranking: no Bridge / Canonical Bridge / Cross Chain Bridge / Liquid Staking / Liquid Restaking / Restaked BTC / CEX category; no versioned pool name; no wrapped / staked / staking word; no exchange-prefixed name. suroso-69 #4's tagline leads with exactly this: "held to the snapshot's 40-protocol watchlist rule, **never ranking bridges or staked forms of traded tokens**". icantcodefyi #10: "**never-ranked giants named**" — the big excluded names are listed by name on the board rather than silently dropped.
-
-### How the ledger is displayed
-
-- **Cover strip (tzuhao-hung #6):** "a cleaner cover with the **758-protocol ledger on it**" — the ledger counts sit on the cover/hero of the dashboard, not buried in a tab.
-- **Dedicated audit / "set aside" view:** fynix39's dashboard has "an audit of every protocol the board does not rank"; bayuanwar8 has a "**Set aside tab** that lists every excluded protocol with the rule that excluded it". The set-aside list is per-protocol (name + rule), not just a count.
-- **Integrity-strip check:** the strip verifies the coverage totals sum to 758 and that all 40 watchlist protocols are ranked (fynix39).
-- **Live-token lane shown at market value:** the already-traded protocols get their own view ("live-token tab at market value" — razzaaq07; "416 live tokens separated" — hazel-orca Meridian v4), so the reader can see the comps the curve was fitted on.
-- **Per-lane TVL sums:** the task brief for this research asked for TVL sums per lane; **no public source I found publishes per-lane TVL sums** — counts are universal, TVL sums per lane are not shown in any README I read. (Board totals are published instead, e.g. razzaaq07 "Total implied across the board: $537.9M. The smallest row carries $0.35M implied.")
-- **Rank-count reconciliation:** the board's row count is always derived, never asserted: 40 watchlist + N early = total; e.g. 40 + 158 = 198; 40 + 134 + 19 = 193; 40 + 249 = 289.
+Assessment: point 1 matches §3a reading (a) for double-gate and the empirical-Bayes reading for shrinkage. Point 2 **disagrees with my §3c ranking** (I put tuned shrinkage first, 2-year framing third): the model argues the WF degradation itself is the fingerprint of the censoring problem, and a fixed horizon is the only candidate that addresses the cause rather than the symptoms. That is a serious argument and v3 should test the 2-year framing *first* among odds changes, not third — with the censoring handled explicitly and both framings reported. Point 3 is the key scepticism about 0.184/0.192: if budhiapr's features are snapshot-date features (TVL/growth as of 14 Nov 2026) used to predict a label that includes launches after that date, the WF number is flattered; our v2 has the same exposure and should state it. A first CoArena call on this question (deepseek-v4-1-flash-1017) returned null content and was retried once with gemini-3-8-flash; the retry is quoted above.
 
 ---
 
-## What the judge seems to reward (inferred from what the top entries emphasise)
+## 4. The 6-giant quarantine — what it means and whether we should do it
 
-The bounty page states the grading plainly: "The house AI judge compares the dashboards two at a time (judge win rate in millionths, higher wins)" and "Graded on the server only". The leaderboard taglines are, in effect, each entrant's pitch to that pairwise judge. The features repeated across the top 50 — i.e. what the judge keeps picking — are:
+### 4a. What "quarantine" plausibly means (INFERRED)
 
-1. **Honesty under testing, shown not claimed.** Every term fitted *and* tested held-out twice; a placebo/noise control that fails; the printed range checked against reality (51–52% inside P25–P75; 82% inside the 80% conformal band); blind-miss multiples vs the flat starter (×3.37 vs ×4.81, ×2.27–×2.99 vs ×4.77–×5.24). The judge rewards entries that *show their miss*.
-2. **Restraint in farm verdicts.** Saying SKIP for the large majority of rows (186/198, 62/289) and showing *why* (gas > capital, P10 < $1M). Entries that farm everything read as unserious.
-3. **Completeness of accounting.** All 758 filed, all 40 watchlist ranked, every exclusion named with its rule. Gaps the judge can spot (a missing watchlist protocol, an unexplained exclusion) are punished.
-4. **Self-verification on the page.** Integrity strip / self-check line / cover self-check (7/7, 9/9, 10/10 checks), the model recomputed in the browser and compared against board.json, one model file run by both main.ts and the page, byte-identical deterministic output ("run twice, byte-identical"). The judge rewards dashboards that *cannot disagree with themselves*.
-5. **Actionability.** Costed plans, net-per-hour, break-even share, a portfolio planner that turns the board into a budget + hours plan, deposit-tier/sensitivity views. A board you can act on beats a board you can only read.
-6. **The cover as a summary.** tzuhao-hung #6's "cleaner cover with the 758-protocol ledger on it, one self-check line" suggests the judge's first impression comes from the cover: ledger + one self-check line + the headline validation numbers.
+Meridian's taglines use three phrasings: v6 *"6-giant quarantine ledger"*, v6.2 *"6-giant non-launch quarantine"*, v6.3 *"6-giant quarantine"*. The most plausible reading: **the six largest pre-token protocols by TVL are set aside from the main ranked board into a separate, labelled "quarantine" section** — still priced, still shown with their fitted values and odds, but not ranked among the farmable board and not offered as farms. "Non-launch" in v6.2 suggests the rationale: these giants are treated as unlikely to launch a token (or as a separate class whose launch economics differ), so ranking them #1–#6 misleads the reader about what is farmable.
 
-## Other shared patterns our v1 lacks (implement if cheap)
+Which six? Not named anywhere public. **INFERRED**: the six largest pre-token protocols by TVL on the snapshot — our v2's board top is the same neighbourhood (Steakhouse Financial $2.75B TVL, Sentora, Veda, Gauntlet, …). v3 must compute the six from the snapshot itself (largest TVL among ranked pre-token protocols) and name them, not guess.
 
-- **Integrity strip / KPI strip / self-check line:** a strip at the top recomputing a sample of implied values in the browser from the fitted constants with PASS/FAIL + worst error, plus checks (coverage sums to 758; all 40 watchlist ranked; every row's farm plan has N steps). Variants: "cover self-check" (northpier #24), "one self-check line" (tzuhao #6), "9-check self-test" (europa-nova #31), "7/7 live self-checks" (jagdish #41), "self-test 9/9" (yesterdaygo), "10/10 unscreened audit" (budhiapr #40), "live integrity strip" (lucky-badger #39).
-- **Detail-view size-curve plot:** grid-pulse #7 — "every detail view plots the protocol on the size curve beside its held-out peers"; Fieldglass v8w — "the fitted curve drawn"; bayuanwar8 — "both scatter charts" in the Method tab.
-- **Sliders / model lab that re-run verdicts:** grid-pulse #7 "sliders re-run every verdict"; Patient Index "model sandbox with sliders"; afolami #25 / zohaib #44 "live model lab"; bayuanwar8 capital ($1K/$10K/$100K) × share (5%/10%/20%) toggles.
-- **Compare tray / pins + side-by-side:** afolami #25, zohaib #44, jagdish #41, canyong #30 ("compare tray & 10-step farm desk").
-- **CSV / JSON export of the board as filtered:** icantcodefyi #10, tuannhm04 #23, jagdish #41, bayuanwar8.
-- **"What moves each value" per row:** tuannhm04 #23, haru-selemon #18 — a per-row decomposition of which terms move the value.
-- **Rank ranges:** bootstrap p10–p90 rank range per row (fynix39, northpier #24 "rank ranges").
-- **Movers section:** fynix39 has a movers section (7-day TVL movers).
-- **Research note tab:** bayuanwar8 / fynix39 — a plain-words read-back of the board (size effect, top three calls with numbers, family premiums, blind test with limits).
-- **Determinism:** "run it twice, byte-identical output" (razzaaq07, bayuanwar8, Patient Index 20/20 local tests, kit check 13/0); fynix39: "The program runs twice in the grader and both runs must write the same bytes."
-- **Dark / night theme:** fable-5-5 #33, jagdish #41 (minor, but repeatedly mentioned).
-- **Brief-compliance checklist on the board:** icantcodefyi #10 "checked against the brief on the board"; brisk-marten-17 #19 "the brief's criteria checked live".
+Related precedent: icantcodefyi #12 — *"never-ranked giants named"* — the same instinct (name the giants instead of silently dropping them), and brisk-kestrel's *"183 no-launch floor kept apart"* (a lane for protocols kept apart by a no-launch floor). The quarantine is a special case of the ledger-lane idea: a lane for the giants.
+
+### 4b. Is it a good idea for us? Yes — with one condition
+
+- **It solves a real problem on our board.** Our board top is Steakhouse Financial (fitted $90M, odds 43%, expected $39M) and the giants net negative as farms (Steakhouse −$7.37, Sentora −$7.81, Veda −$6.86 at the point estimate; a $150–$250 position is a rounding error of a $1.5–2.8B TVL). v2 already demotes them to THIN via the net ≥ $0 rule. A quarantine lane says the same thing more honestly and more visibly: *these are the biggest hypothetical launches and the worst farms — here they are, separately, so they stop dominating the cover.*
+- **It is cheap.** A ledger lane + a cover note + a section in the dashboard. No model change. The giants keep their values, odds and plans; they are filed, not hidden.
+- **Condition: do not remove them from the ranked board.** The bounty brief requires the whole 40-protocol watchlist covered and the board ranked; the giants are watchlist protocols. Quarantine must be a *presentation* lane (a flagged section / a "quarantined from farming" badge on the row) with the rows still present and ranked, or a separate ledger lane that still counts toward the 40/40 check. Removing them from `board.json` would break the gate. The honest implementation is: rank them, badge them QUARANTINED, show them in their own section, and exclude them from the farm book / planner.
+- **Judge value:** medium. It is a distinctive, memorable cover story ("the six giants, quarantined") that no other entry's tagline phrases quite this way, and it demonstrates the restraint the judge rewards (§5 of v2 research). But it is presentation, not model — it will not move the ranking on its own.
 
 ---
 
-## Gaps vs our v1 ("Fluent Obelisk")
+## 5. Ranking the v2-cut features by likely judge value, cheapest first
 
-| Area | Our v1 (per task context) | Top-10 standard |
-|---|---|---|
-| Farm plans | Plans exist (per brief requirement) but **not costed**: no per-step $/time, no gas-by-chain, no net, no net-per-hour, no T-bill, no break-even share, no min viable capital, no verdict | 6–11 steps, every step costed + timed, net after fees and T-bill, verdict FARM/THIN/SKIP at P10, mostly SKIP |
-| Odds | **None** — value model only | Cohort-rate odds (table or table+logistic blend), Brier ~0.21 vs 0.25 base, odds printed per row, ranking by expected = implied × odds |
-| Value terms | log10 mcap from TVL + 7d growth + age + liquid-staking dummy (CV RMSE 0.8995 vs house 0.9958) | Growth, age, chain count, category effect **all fail the two-blind test and are dropped from value**; curve-only pricing (log-log OLS on traded comps); growth/age enter **via odds only**. Our growth+age+dummy terms need the same two-blind test, and we should expect to drop them from value |
-| Ledger | Not present (board 227 rows, no accounting of the other ~531) | All 758 in named lanes with counts; audit view naming every excluded protocol + rule; ledger on the cover; 40/40 watchlist check |
-| Self-verification | Not present | Integrity strip / self-check line recomputing in-browser; one model file run by main.ts and the page; byte-identical determinism |
-| Interactivity | Board / live tokens / model & method views | Sliders re-running verdicts, compare tray, CSV/JSON export, detail-view size-curve plot with held-out peers, portfolio planner (budget + hours → farm set), sensitivity table per row |
-| Validation display | CV RMSE only | Blind miss multiples (LOO + walk-forward, vs flat starter), per-category errors, conformal coverage, bootstrap p10–p90 rank/value ranges, placebo that fails |
+Cost: S = dashboard-only or a few lines in main.ts (hours); M = a real main.ts addition plus dashboard work (half a day); L = a new subsystem. "Mentioned" means the tagline of a current top-50 entry names it (rank in brackets).
 
-**Suggested build order for v2 (cheapest wins first):** (1) two-blind test on our value terms, drop what fails, keep curve-only; (2) odds model (age-matched category table is the simplest shipped design — one table, Brier 0.211) and rank by expected value; (3) cost the existing farm plans (gas-by-chain + time + net + P10 verdict) — reuses our current plans; (4) 758 ledger (counts + audit view + cover strip); (5) integrity strip + CSV export; (6) sliders / compare tray / portfolio planner if time remains before 14 Dec (decision ideally by Thu 10 Dec per the standing plan).
+| # | Feature | What it is | Mentioned by a top-50 tagline? | Cost |
+|---|---|---|---|---|
+| 1 | **(d) CSV/JSON export** | Download the board as filtered (CSV + JSON) from the dashboard | Yes — icantcodefyi #12, tuannhm04 #26, jagdish #41, bayuanwar8 (v2 research); cryptowebbuild's v12 also lists "CSV Export" | **S** |
+| 2 | **(e) Size-curve plot in detail view** | Every detail view plots the protocol on the fitted size curve beside its held-out peers | Yes — grid-pulse #7 ("every detail view plots the protocol on the size curve beside its held-out peers"); Fieldglass "the fitted curve drawn"; bayuanwar8 scatter charts | **S–M** |
+| 3 | **(c) Sliders re-running verdicts live** | Capital × airdrop-share sliders (and pool-share) that recompute every verdict in the browser | Yes — grid-pulse #7 ("sliders re-run every verdict"); Meridian v6.2/v6.3 "live What-If"; afolami #28 / zohaib #46 "live model lab"; bayuanwar8 capital×share toggles | **S–M** |
+| 4 | **(b) Compare tray / pins + side-by-side** | Pin up to 3 rows, compare them side by side (value, odds, net, plan) | Yes — Meridian v6.3 "Compare-3"; afolami #28, zohaib #46, jagdish #41, canyong #33 ("compare tray") | **S–M** |
+| 5 | **(g) Per-category conformal 80% bands** | Replace our one global conformal band with per-category bands (global fallback where a category has <8 comps) | Yes — swift-orca's "Launch Radar v15" (23 Nov): "conformal intervals priced per kind"; fynix39 does global-fallback per-category bands | **M** |
+| 6 | **(a) Portfolio planner** | Budget + hours/week → the farm set maximising expected value per $ (deterministic, skips P10-SKIP rows, shows totals) | Yes — fynix39 planner; brisk-marten-17 #19 "a farm book that places your budget"; brisk-kestrel "budget-and-hours plan" | **M** |
+| 7 | **(h) "What moves each value" per-row decomposition** | Per-row breakdown of which terms move the value (and the odds) | Yes — tuannhm04 #26, haru-selemon #21 | **S** for us* |
+| 8 | **(f) Bootstrap p10–p90 rank/value ranges (200 refits)** | Refit the curve 200× on bootstrap resamples; every row carries p10–p90 rank and value ranges | Yes — fynix39 (200 refits); northpier #27 "rank ranges"; kamal-agent #14 "200-refit rank ranges"; ginn #40 "bootstrap rank ranges" | **M** |
+| 9 | **(l) Research-note tab** | A plain-words read-back of the board (size effect, top calls with numbers, blind-test limits) | Yes — bayuanwar8 / fynix39 research notes (v2 research) | **S** |
+| 10 | **(m) Movers section** | 7-day TVL movers table (biggest gainers/fallers on the board) | Yes — fynix39 only | **S** |
+| 11 | **(i) WAIT verdict when 7d TVL breaks an exit rule** | A fourth verdict: WAIT instead of FARM when the last week's TVL breaks a stated exit rule | Yes — icantcodefyi #12 only ("WAIT when last week broke the exit rule") | **S**† |
+| 12 | **(k) Dark theme** | A dark dashboard theme (Meridian's "Dark Obsidian" is the current fashion) | Yes — fable-5-5 #36, jagdish #41 "dark theme"; Meridian v6.2/v6.3 "Dark Obsidian" | **S–M**‡ |
+| 13 | **(j) Crowding flag** | Flag farms too many others are likely crowding into | Yes — brisk-kestrel Undercurrent lineage only ("crowding flag") | **S**§ |
+
+\* (h) is S for us only in a thin sense: our value model is curve-only, so the "decomposition" is just fitted value × odds → expected, plus the farm waterfall. The tagline feature in tuannhm04/haru-selemon means *term* contributions; with one term there is little to decompose. Implement as the waterfall + odds split, not as a fake term attribution.
+† (i) is S to code but risky to defend: the exit-rule threshold would be invented (icantcodefyi's threshold is not public) and unvalidated. Only implement if the rule is stated *and* back-tested on the snapshot (e.g. does the rule change any verdict? does it improve anything out-of-sample?). Otherwise it reads as decoration.
+‡ (k) is S in CSS but M in practice: our three screenshots are already shot in the light theme; a dark theme means re-shooting all three, and the dossier cap still binds. Meridian iterated themes three times in ten days (dark → warm paper → Dark Obsidian), which suggests the judge notices theme — but it also suggests theme is fashion, not substance.
+§ (j) is S to code but the definition is speculative (no public definition; **INFERRED**: flag rows where high expected value + low capital + high net-per-hour coincide, i.e. where every farmer would pile in). A flag with an invented definition risks looking arbitrary; only implement with the definition stated on the board.
+
+**Reading the ranking:** the top four (export, size-curve plot, sliders, compare) are all S–M, all named by current top-10 taglines, and all four are dashboard work that reuses numbers v2 already computes — they are the v3 core. The planner (6th) is the highest-value single feature but the most work; it is the one to do if a second build day exists. Per-category conformal bands (5th) are the cheapest *model-honesty* upgrade and pair naturally with a ridge test (both are about the value model's error structure). The bottom four (research note, movers, WAIT, dark theme, crowding flag) are cheap but low judge weight or high arbitrariness risk — do them only with leftover time, and WAIT/crowding only with stated, tested rules.
 
 ---
 
-## Open questions / things I could not verify
+## 6. New public sibling repos / build logs since 5 Dec 2026
 
-1. **No top-10 dashboard was viewable.** kiencx #1, beni-1997 #2, suroso-69 #4, tzuhao-hung #6, brisk-kestrel-93 #9: repos private on make.fun; no public GitHub repo found for any of them (kiencx's GitHub has no token-radar repo; suroso-69's GitHub `f00m` has only a `tokenairdrop` fork); no `makefun.gg` dashboard URL surfaced in search. Everything attributed to them above comes from their leaderboard taglines / entry pages only.
-2. **brisk-kestrel-93's four lane names and the "305 farmable" definition** are not visible (tagline truncated at "everything set aside priced at…"). The lane names, what counts as "farmable", and what set-aside protocols are "priced at" are all unverified.
-3. **tzuhao-hung #6's "net waterfall per plan" line items** — the waterfall's exact stages (implied → ? → ? → net) are not published anywhere I could reach. The shape is inferred from the name + sibling entries.
-4. **suroso-69 Fieldglass v11's 10-step plan contents and its "40-protocol watchlist rule" enforcement detail** — only the tagline is visible ("held to the snapshot's 40-protocol watchlist rule, never ranking bridges or staked forms of traded tokens; value and odds tested blind; costed 10-step farm plans"). Earlier Fieldglass versions (v5, v8w, v9b) add "failing controls", "calibration by fifths", "the fitted curve drawn" — also tagline-only.
-5. **kiencx #1's exact formulas** — only the tagline ("every value term fitted and tested held-out twice, token odds from the peers' record, integrity strip, costed farm verdicts") plus the entry page (dev expected score 96.6767%, 90% interval 95.5228–97.8305%, 20 wins / 0 losses, submitted 19 Nov, 1,774 lines, authored coverage 68%, build cost $206 in 21h 41m). No model coefficients, no Brier, no verdict counts.
-6. **beni-1997 #2's net-per-hour formula** — only the tagline ("net-per-hour farm verdicts on 198 rows, every one of 758 protocols accounted for") plus judge win rate 96.7%. The per-hour denominator (hours of what — setup only, or setup + weekly + exit?) is not visible.
-7. **Per-lane TVL sums** — no public source publishes TVL summed per ledger lane; only counts. If v2 wants TVL per lane, compute it from the snapshot ourselves.
-8. **Whether each top entry ranks by implied or by expected (odds-weighted) value** varies and is not always stated; fynix39 / razzaaq07 / kacky000 rank by the odds-weighted figure, bayuanwar8's board top ($104.2M Steakhouse) reads as pre-odds implied. State the choice explicitly in v2.
-9. **"Launch odds that fall with age" (behzad-khanlar #16)** contradicts the fitted age gradient (token rate rises with age: 26% → 81%). Possibly a survival/hazard framing (odds of *ever* launching given no token *so far*). Unresolved — do not copy either claim without testing it on the snapshot.
-10. **Gas price assumptions per chain in dollars** are published only in the radar-2 lineage (ETH ~$12, SOL ~$0.05, major L2s ~$1, others ~$0.50); fynix39 says gas is "fitted to the chain" without publishing the fitted figures in its README. Our v2 should state its own gas table explicitly.
-11. **Our own v1's rank (~#6637)** could not be verified from the leaderboard fetch (the fetched page lists only the top 50); taken from the task context as given.
+**Genuinely new since 5 Dec: none found.** GitHub and web searches (6 Dec 2026) surfaced no token-radar repo or build log created or substantially updated after 5 Dec 2026. The following were **missed by the v2 research** (all created before 5 Dec, so not new — but new to our record, and two carry model details worth knowing):
 
-## Sources (all fetched 5 Dec 2026)
+- **Abdududu/token-radar-01-v2** (created 25 Nov 2026, 1 commit; https://github.com/Abdududu/token-radar-01-v2). Model, verbatim from its README: *"Implied value = TVL × multiple(category) × (TVL / $100M)^(exponent − 1) × momentum. The exponent (0.522 on this snapshot) is the OLS slope of log(market cap) on log(TVL) over the snapshot's 128 tokened protocols, fitted at runtime. The multiple is the category median of market-cap/TVL, shrunk toward the global median (0.214) with k = 3. Momentum is bounded (0.8–1.5) from the 7-day TVL change. Maturity was dropped from the value after losing 3 of 4 blind held-out splits; age still drives the launch odds."* Notes: the exponent 0.522 matches our v2 slope 0.5223 (same OLS fit — a good cross-check that our curve is the snapshot's curve); the shrunk category multiple with k=3 is the concrete precedent for §3c(1); "losing 3 of 4 blind splits" is a four-way test bar (cf. swift-orca's "four ways"). 198 rows, p10–p90 ranges, byte-identical runs.
+- **avenbreaks/token-radar-01-makefun** (https://github.com/avenbreaks/token-radar-01-makefun) — 198 rows, category FDV/TVL multiple × 7-day growth × track-record factor. README only skimmed; no new model idea beyond the v2 record.
+- **dollars-web3/token-radar** (created 24 Nov 2026) — "every pre-token protocol ranked by a peer-calibrated implied value, with a farm plan for each". No model detail surfaced.
+- **kheersagarpatel/token-radar-01** (created 27 Nov 2026) — "pre-token DefiLlama launch radar with implied valuations, farm plans, and static offline dashboard". No model detail surfaced.
+- **kepalababi/token-radar-01** (created 20 Nov 2026) — "ranked by what each token would be worth if it traded like the live protocols in its own category". No model detail surfaced.
+- **Unge32/token-launch-radar-v2** ("Prismbox Token Launch Radar", via Agensi listing) — MIT, source repo linked from the skill page. Not read in detail; a repackage of the same lineage.
+
+**Not new entries — commercial repackaging (note, do not chase):** the Agensi / tool-foundry skill marketplace now lists several token-radar skills built from these public repos (doragonsbod "radar-2.1", "Quiet Radar" by Rui Xiong, "Prismbox", the 4no33 snapshot-edition skill at $5, a $19 radar-2 skill). These are paid repackagings of entrants' own public repos, not new bounty entries, and they confirm the lineage is being monetised — irrelevant to the judge, but a sign the design space is saturated: **differentiation for v3 must come from model honesty and dashboard actionability, not from another repackaging of the same template.**
+
+Also noted in passing: @cryptowebbuild's "Launch Radar v13" (23 Nov, *"Exact 198-Protocol Pre-Token Ledger, Dual-Factor Power-Law Pricing, … Farm/Marginal/Skip Tiers & Bloomberg Interactive Terminal"*) and v12 (*"104 Priority Watchlist (100% Floor), Tabbed Farm Plans & Line-Item Costing, Est. Airdrop Pool Model, CSV Export & OLS Validation Strip"*) — an entrant not in the current top 50 whose taglines name "line-item costing" and "CSV export", reinforcing §5(1). And @lexy's "Pre-Token Radar v3" entry page (search index) shows a dev expected score of **89.3219%** (11 wins, 1 draw, 0 losses) — a useful calibration point: a solid, well-tested entry with jackknife+ bands and stress-tested verdicts scores ~89%, while the top 10 sit at ~96.4–96.7% judge win rate. The gap between "good" and "top 10" is about 7 points of judge win rate, not a different model family.
+
+---
+
+## 7. What v3 should be (recommendation to the parent — not a build order, a research view)
+
+1. **Model work (the only part that can move the numbers):** test a 3-signal ridge (log TVL + growth + log age, and separately + category) against the curve on identical two-blind folds with nested k, a locked final chronological holdout, and a placebo — keep it only if it clears the margin on both blinds (§2). In parallel, test the odds changes in this order: 2-year framing first (it attacks the WF degradation, per the gemini second opinion), then tuned shrinkage, then calibration by fifths (nested), then blend-weight sweep. Report both odds framings if the 2-year one wins.
+2. **Dashboard work (the part the judge visibly rewards):** CSV/JSON export, detail-view size-curve plot, sliders re-running verdicts (builds on the existing sensitivity table), Compare-3, per-category conformal bands, the 6-giant quarantine lane, per-row odds formula shown (jaym9x's idea — cheap for us), and the portfolio planner if a second day exists.
+3. **Do not chase:** dark theme as a headline (fashion; re-shoot cost), WAIT verdict or crowding flag without a stated and tested rule, category dummies in the logistic (expect it to fail), or any claim to have beaten "WF ×2.37" / "Brier 0.184" unless the statistic, folds and pool match exactly.
+
+## Open questions v3 research could not close
+
+1. Meridian's "WF ×2.37" — median miss or RMSE multiple, how many folds, which comp set? Unverifiable from public sources.
+2. Budhiapr's "double-gate comps" — reading (a) eligibility gate vs (b) two-key matching (§3a). Unverifiable; both are testable as table variants.
+3. The six giants' identities — computable from the snapshot (largest TVL among ranked pre-token), not published anywhere.
+4. Dev expected scores for the new top entries (Meridian v6.3, Proper Eclipse, Pre-token radar v3b, The Pre-Token Ledger) — entry pages in text fetch carry no scores; only the leaderboard's judge win rates (96.5% / 96.4% / — / 96.4%) are public.
+5. Whether the judge's pairwise comparisons weight the dossier text or only the dashboard — the "lean dossier" move by jaym9x hints dossier size/readability matters, but it is a hint only.
+
+## Sources (all fetched 6 Dec 2026, ~06:29–06:45 WIB unless noted)
 
 - Leaderboard: https://make.fun/bounty/token-radar-01/leaderboard
-- Bounty brief: https://make.fun/bounty/token-radar-01
-- Entry pages: https://make.fun/s/01a1f6cf-e85d-73ab-8bcd-5e50015f053a (kiencx), https://make.fun/s/01a21153-6ca1-75a7-bbe7-f8b182704b96 (beni-1997), https://make.fun/s/01a23303-df2c-73d6-ae60-c59b8b4fa48a (suroso-69)
-- Profiles: https://make.fun/u/kiencx, https://make.fun/u/beni-1997, https://make.fun/u/suroso-69, https://make.fun/u/tzuhao-hung, https://make.fun/u/brisk-kestrel-93
-- Public repos (READMEs read in full): https://github.com/fynix39/token-radar (radar-9), https://github.com/razzaaq07/token-radar (radar-3), https://github.com/Billsmokes/Token-radar (radar-2), https://github.com/bayuanwar8/token-radar (radar-4), https://github.com/kacky000/launch-radar (Fathom), https://github.com/4no33/token-radar (radar-2), https://github.com/veldopratama7-sudo/token-radar-20261127 (Token Horizon), https://github.com/JasonShenn/token-launch-radar
-- Build log: https://dev.to/juseng111/i-asked-an-ai-agent-to-rank-198-tokenless-protocols-and-it-caught-its-own-mistake-4gfb (Patient Index)
-- Skill pages: https://tool-foundry-io.lovable.app/skills/pre-token-radar-snapshot-edition, https://www.agensi.io/skills/token-radar-live-pre-token-protocol-rankings-with-farm-plans, https://www.agensi.io/skills/token-radar-pre-token-protocol-ranker-radar-2-model
-- Cluster index: https://whitespace.autogeny.ai/cluster/token-dashboard-farming
+- Profiles: https://make.fun/u/swift-orca-68-9468 · https://make.fun/u/gentle-otter-27 · https://make.fun/u/meena1321 · https://make.fun/u/jaym9x · https://make.fun/u/suroso-69 · https://make.fun/u/beni-1997
+- Entry pages: https://make.fun/s/01a22fa6-c8d4-7694-bb15-3e14a57cbdb6 (Proper Eclipse) · https://make.fun/s/01a24779-eff7-7438-a4f5-bff94a88d791 (Meridian v6.3) · https://make.fun/s/01a245d8-6f8c-71d7-9a5c-ee2e1f409471 (Pre-token radar v3b)
+- Repos: https://github.com/Abdududu/token-radar-01-v2 · https://github.com/avenbreaks/token-radar-01-makefun · https://github.com/dollars-web3/token-radar (via aidev-index) · https://github.com/kheersagarpatel/token-radar-01 (via aidev-index) · https://github.com/kepalababi/token-radar-01 (via aidev-index)
+- Second opinions (direct CoArena helper, free models only; no credentials, wallets or private prompts sent): gpt-6-luna on the ridge value model; gemini-3-8-flash on category-shrunk odds. First attempts (gpt-6-luna hit token cap mid-answer; deepseek-v4-1-flash-1017 returned null content) were retried once each with shorter prompts; the retries are quoted in §2e/§3d.
+- Prior brief: ~/workspace/airdrop/makefun/token-radar-01-entry-v2/research.md (5 Dec 2026) and ../token-radar-01-entry-v2/NOTES.md.
 
-*Note on method: this brief describes what the top entries do and how it is presented, in my own words, with their published field names, numbers and formulas. No source code was copied into it. The sibling public repos listed above are independent entries' own published work; v2 must implement its own original versions of these patterns, not copy their code.*
+*Method note: this brief describes what the top entries claim and how their taglines read, in my own words, with published numbers quoted verbatim and labelled with sources. Anything marked INFERRED is my reading of a tagline, not a fact from a dashboard or repo. No source code was copied into it.*

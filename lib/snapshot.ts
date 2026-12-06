@@ -1,10 +1,15 @@
-// The snapshot, its shape, and the rule that decides what the board may
-// rank. Written for this entry; the exclusion rule is the house watchlist's
-// own rule, applied to every row (not only to the watchlist).
+// Token radar v3 ("radar-fit-3") — the snapshot and the ranking rule.
+//
+// The sealed input carries ten fields per protocol. The ranking rule is
+// the house watchlist's own: a pre-token protocol is rankable unless it
+// is a wrapped, staked or bridged product of a token that already trades
+// (category), a versioned pool of another protocol (name), a wrapped or
+// staked form by name, or an exchange product. The rule is applied to
+// every row, watchlist or not, and every excluded protocol is named in
+// the ledger's audit with the rule that excluded it.
 
 import { clamp } from './ols.ts';
 
-/** One protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
   slug: string;
   name: string;
@@ -18,7 +23,6 @@ export interface SnapshotProtocol {
   symbol: string | null;
 }
 
-/** The whole snapshot document. */
 export interface Snapshot {
   as_of: string;
   source: string;
@@ -36,7 +40,7 @@ export class SnapshotError extends Error {
 
 const DAY_MS = 86_400_000;
 
-/** Whole days from `listedAt` to the snapshot date; null when unlisted. */
+/** Whole days from a listing date to the snapshot date; null when unlisted. */
 export function ageDays(asOf: string, listedAt: string | null): number | null {
   if (listedAt === null) return null;
   const a = Date.parse(`${asOf}T00:00:00Z`);
@@ -45,20 +49,20 @@ export function ageDays(asOf: string, listedAt: string | null): number | null {
   return Math.max(0, Math.floor((a - b) / DAY_MS));
 }
 
-/** The age a model uses when the protocol's listing date is unknown. */
+/** Stand-in age when the listing date is unknown. */
 export const UNKNOWN_AGE_DAYS = 365;
 
-/** Age in days with the unknown-age stand-in applied. */
+/** Age in days, with the unknown-age stand-in applied. */
 export function ageOrStandin(age: number | null): number {
   return age ?? UNKNOWN_AGE_DAYS;
 }
 
-/** Whether a protocol records no token at all. */
+/** True when the protocol records no token at all. */
 export function isPreToken(p: SnapshotProtocol): boolean {
   return p.mcap_usd === null && p.gecko_id === null && p.symbol === null;
 }
 
-/** DefiLlama's version-marker rule: a name ending in a release is a pool of another protocol. */
+/** A name ending in a release marker is a versioned pool of another protocol. */
 const VERSIONED = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
 /** Categories that are a wrapped, staked or bridged product, not a protocol awaiting its own token. */
 export const EXCLUDED_CATEGORIES = new Set([
@@ -69,16 +73,15 @@ export const EXCLUDED_CATEGORIES = new Set([
   'Restaked BTC',
   'CEX',
 ]);
-/** A whole word in the name that says the product is wrapped or staked. */
+/** A whole word in the name saying the product is wrapped or staked. */
 const WRAPPED_WORD = /\b(wrapped|staked|staking)\b/i;
 /** An exchange's name at the start of the protocol's name. */
 const EXCHANGE_PREFIX = /^(Binance|Coinbase|Bybit|Kraken|Bitget|OKX|Bitfinex|Gemini)\b/;
 
 /**
- * Why a pre-token protocol is set aside, or null when the board may rank it.
- * The checks run in a fixed order so every excluded protocol names exactly
- * one rule: category first, then versioned name, then wrapped word, then
- * exchange prefix.
+ * Why a pre-token protocol is set aside, or null when the board may rank
+ * it. Checks run in a fixed order so each excluded protocol names exactly
+ * one rule: category, versioned name, wrapped word, exchange prefix.
  */
 export function exclusionReason(p: SnapshotProtocol): string | null {
   if (EXCLUDED_CATEGORIES.has(p.category ?? '')) return `category ${p.category} — a wrapped, staked or bridged product, not a protocol awaiting its own token`;
@@ -88,12 +91,11 @@ export function exclusionReason(p: SnapshotProtocol): string | null {
   return null;
 }
 
-/** Whether a protocol is one the board may rank. */
+/** True when the board may rank the protocol. */
 export function isRankable(p: SnapshotProtocol): boolean {
   return isPreToken(p) && exclusionReason(p) === null;
 }
 
-/** One lane of the 758-protocol ledger: a name, its protocols, its TVL. */
 export interface LedgerLane {
   key: string;
   label: string;
@@ -102,7 +104,6 @@ export interface LedgerLane {
   slugs: string[];
 }
 
-/** The ledger: every protocol in the snapshot filed in exactly one lane. */
 export interface Ledger {
   total: number;
   lanes: LedgerLane[];
@@ -110,7 +111,7 @@ export interface Ledger {
   audit: { slug: string; name: string; category: string | null; tvl_usd: number; rule: string }[];
 }
 
-function lane(key: string, label: string, ps: SnapshotProtocol[]): LedgerLane {
+function makeLane(key: string, label: string, ps: SnapshotProtocol[]): LedgerLane {
   return {
     key,
     label,
@@ -120,7 +121,7 @@ function lane(key: string, label: string, ps: SnapshotProtocol[]): LedgerLane {
   };
 }
 
-/** File all 758 protocols into named lanes. Counts and TVL sums come from the snapshot. */
+/** File all 758 protocols into exactly one named lane each. */
 export function buildLedger(snapshot: Snapshot): Ledger {
   const watch = new Set(snapshot.watchlist);
   const ranked: SnapshotProtocol[] = [];
@@ -151,17 +152,17 @@ export function buildLedger(snapshot: Snapshot): Ledger {
       rule: exclusionReason(p) ?? 'excluded',
     }));
   const lanes = [
-    lane('ranked-watchlist', 'Ranked — on the house watchlist', rankedWatch),
-    lane('ranked-above-floor', 'Ranked — above the floor, not on the watchlist', rankedAbove),
-    lane('ranked-below-floor', 'Ranked — below the floor (early finds)', rankedBelow),
-    lane('live-capped', 'Live token — trades with a market cap', liveCapped),
-    lane('live-uncapped', 'Live token — token recorded, no market cap', liveUncapped),
-    lane('excluded', 'Set aside — pre-token but excluded by rule', excluded),
+    makeLane('ranked-watchlist', 'Ranked — on the house watchlist', rankedWatch),
+    makeLane('ranked-above-floor', 'Ranked — above the floor, not on the watchlist', rankedAbove),
+    makeLane('ranked-below-floor', 'Ranked — below the floor (early finds)', rankedBelow),
+    makeLane('live-capped', 'Live token — trades with a market cap', liveCapped),
+    makeLane('live-uncapped', 'Live token — token recorded, no market cap', liveUncapped),
+    makeLane('excluded', 'Set aside — pre-token but excluded by rule', excluded),
   ];
   return { total: snapshot.protocols.length, lanes, audit };
 }
 
-/** The snapshot out of a file's text, refused unless it is the shape the model scores. */
+/** The snapshot out of a file's text, refused unless it has the scored shape. */
 export function parseSnapshot(text: string): Snapshot {
   let raw: unknown;
   try {
@@ -214,7 +215,7 @@ export function parseSnapshot(text: string): Snapshot {
   };
 }
 
-/** Growth in per cent, clamped to [-60, +120], as a fraction. */
+/** 7-day growth in per cent, clamped to [-60, +120], as a fraction. */
 export function growthFraction(change7d: number | null): number {
   return clamp(change7d ?? 0, -60, 120) / 100;
 }

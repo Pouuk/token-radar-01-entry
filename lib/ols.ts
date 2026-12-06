@@ -1,7 +1,7 @@
-// Small numeric helpers for the radar: ordinary least squares, a seeded
-// shuffle/PRNG (determinism: no Math.random anywhere in the build), and
-// the summary statistics the validation tables report. Standard library
-// only; every function here is written for this entry.
+// Small numeric helpers for the radar: least squares (plain and
+// ridge), a seeded shuffle/PRNG (determinism: no Math.random anywhere
+// in the build), and the summary statistics the validation tables
+// report. Standard library only.
 
 /** Solve A x = b for a small dense square A by Gaussian elimination. */
 export function solveLinear(Ain: number[][], bin: number[]): number[] {
@@ -40,6 +40,25 @@ export function olsFit(X: number[][], y: number[]): number[] {
       for (let c = 0; c < k; c++) A[a]![c]! += X[i]![a]! * X[i]![c]!;
     }
   }
+  return solveLinear(A, b);
+}
+
+/**
+ * Ridge coefficients: OLS with an L2 penalty k on every coefficient
+ * except the intercept. The design rows must already be standardised
+ * (mean 0, sd 1) for k to mean the same thing across features.
+ */
+export function ridgeFit(X: number[][], y: number[], k: number): number[] {
+  const n = X[0]!.length;
+  const A = Array.from({ length: n }, () => new Array<number>(n).fill(0));
+  const b = new Array<number>(n).fill(0);
+  for (let i = 0; i < X.length; i++) {
+    for (let a = 0; a < n; a++) {
+      b[a]! += X[i]![a]! * y[i]!;
+      for (let c = 0; c < n; c++) A[a]![c]! += X[i]![a]! * X[i]![c]!;
+    }
+  }
+  for (let a = 1; a < n; a++) A[a]![a]! += k;
   return solveLinear(A, b);
 }
 

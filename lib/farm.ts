@@ -1,4 +1,4 @@
-// Costed farm plans.
+// Costed farm plans — v3.
 //
 // One scenario, stated up front and used for every row:
 //   - the airdrop pool is 10% of the row's expected (odds-weighted) value;
@@ -234,6 +234,13 @@ export interface FarmPlan {
 
 const money = (n: number): string => (n >= 100 ? `$${Math.round(n)}` : `$${n.toFixed(2)}`);
 
+/** The verdict for a plan, from its P10 expected value and its point-estimate net. */
+export function verdictFor(gasTotal: number, capital: number, p10ExpectedUsd: number, net: number): FarmVerdict {
+  if (gasTotal > capital || p10ExpectedUsd < 1_000_000) return 'SKIP';
+  if (gasTotal > capital / 2 || p10ExpectedUsd < 10_000_000 || net < 0) return 'THIN';
+  return 'FARM';
+}
+
 /**
  * The costed plan for one ranked row. `expectedUsd` is the odds-weighted
  * value, `p10ExpectedUsd` its P10 low end; both in dollars.
@@ -261,10 +268,7 @@ export function farmPlan(
   const breakEven = totalCost / Math.max(1, expectedUsd);
   const gasShare = gasTotal / capital;
   const minCapital = Math.ceil(2 * gasTotal);
-  let verdict: FarmVerdict;
-  if (gasTotal > capital || p10ExpectedUsd < 1_000_000) verdict = 'SKIP';
-  else if (gasTotal > capital / 2 || p10ExpectedUsd < 10_000_000 || net < 0) verdict = 'THIN';
-  else verdict = 'FARM';
+  const verdict = verdictFor(gasTotal, capital, p10ExpectedUsd, net);
 
   const mech = mechanismFor(p.category);
   const step = (text: string, cost: string, time: string): string => {
@@ -336,8 +340,9 @@ export function farmPlan(
 
 /**
  * The net of farming at a different capital and a different airdrop-pool
- * share — the sensitivity table's cell. Gas and time do not change with the
- * capital; the T-bill cost and the farmer's share do.
+ * share — the sensitivity table's cell, and the What-if sliders' cell.
+ * Gas and time do not change with the capital; the T-bill cost and the
+ * farmer's share do.
  */
 export function sensitivityNet(
   plan: FarmPlan,
@@ -350,4 +355,17 @@ export function sensitivityNet(
   const gross = expectedUsd * poolShare * share;
   const tbill = capital * 0.04 * (plan.hold_days / 365);
   return gross - plan.gas_total - plan.time_cost - tbill;
+}
+
+/** The verdict of farming at a different capital and pool share (same P10 rule, live net). */
+export function whatIfVerdict(
+  plan: FarmPlan,
+  expectedUsd: number,
+  p10ExpectedUsd: number,
+  tvlUsd: number,
+  capital: number,
+  poolShare: number,
+): FarmVerdict {
+  const net = sensitivityNet(plan, expectedUsd, tvlUsd, capital, poolShare);
+  return verdictFor(plan.gas_total, capital, p10ExpectedUsd, net);
 }

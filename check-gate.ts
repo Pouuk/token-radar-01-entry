@@ -1,8 +1,10 @@
 // Local replication of the bounty gate (RULES.txt, seven checks) plus the
 // entry's own bars: determinism (two runs, byte-identical), runtime under
-// 30 s, dashboard source under 64 KB, and the page's arithmetic against
-// board.json (every row's expected value recomputed from the fitted
-// constants, independently of the dashboard's code).
+// 30 s, dashboard source under 64 KB, the quarantine lane holding exactly
+// the six largest-TVl rows, per-category bands containing every row's
+// expected value, and the page's arithmetic against board.json (every
+// row's expected value recomputed from the fitted constants,
+// independently of the dashboard's code).
 //
 //   node check-gate.ts --input <snapshot.json> --output ./out
 //
@@ -60,6 +62,10 @@ const rows = board.rows as unknown as {
   age_days: number | null;
   category: string | null;
   chains: string[];
+  quarantined: boolean;
+  odds_formula: string;
+  band_lo_usd: number;
+  band_hi_usd: number;
 }[];
 
 // ---- 1. dashboard_files ----
@@ -193,10 +199,27 @@ const rows = board.rows as unknown as {
   check('dossier_text_cap', Buffer.byteLength(doc.text, 'utf8') <= 65_536, `${Buffer.byteLength(doc.text, 'utf8')} bytes of dossier text`);
 }
 
+// ---- v3: quarantine is exactly the six largest-TVl rows; every band contains its row's expected value ----
+{
+  const quar = rows.filter((r) => r.quarantined);
+  const byTvl = rows.slice().sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : 1));
+  const quarOk = quar.length === 6 && byTvl.slice(0, 6).every((r) => r.quarantined);
+  check('quarantine_is_six_largest', quarOk, quarOk ? quar.map((r) => r.name).join(', ') : `${quarantinedCount(quar)} quarantined, top-6 mismatch`);
+  function quarantinedCount(q: typeof rows): number { return q.length; }
+  let bandBad = '';
+  let formulaBad = '';
+  for (const r of rows) {
+    if (!(r.band_lo_usd > 0 && r.band_lo_usd <= r.implied_value_usd && r.band_hi_usd >= r.implied_value_usd)) { bandBad = `${r.slug} band ${r.band_lo_usd}–${r.band_hi_usd} misses ${r.implied_value_usd}`; break; }
+    if (typeof r.odds_formula !== 'string' || r.odds_formula.length < 20 || !r.odds_formula.includes('table') || !r.odds_formula.includes('logistic')) { formulaBad = `${r.slug} has no odds formula`; break; }
+  }
+  check('bands_contain_expected', bandBad === '', bandBad === '' ? `all ${rows.length} rows inside their 80% band` : bandBad);
+  check('odds_formula_on_every_row', formulaBad === '', formulaBad === '' ? `all ${rows.length} rows carry a table + logistic formula` : formulaBad);
+}
+
 // ---- determinism: two fresh runs, byte-identical ----
 {
-  const tmpA = '/tmp/v2-gate-a';
-  const tmpB = '/tmp/v2-gate-b';
+  const tmpA = '/tmp/v3-gate-a';
+  const tmpB = '/tmp/v3-gate-b';
   for (const d of [tmpA, tmpB]) { rmSync(d, { recursive: true, force: true }); mkdirSync(d, { recursive: true }); }
   const t0 = Date.now();
   execFileSync(process.execPath, ['main.ts', '--input', inputFile, '--output', tmpA], { cwd: here, stdio: 'pipe', env: { ...process.env, MAKEFUN_OUTPUT_DIR: tmpA } });
