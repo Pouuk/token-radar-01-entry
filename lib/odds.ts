@@ -1,66 +1,61 @@
-// The token-odds model — v3.
+// Radar v4 — the token-odds model and its held-out tests.
 //
 // The modelled quantity is a cohort rate, never a launch date: the share
-// of protocols like this one that already record a token. Two designs are
-// fitted on the dated protocols (those with a listing date, excluding the
-// same wrapped/staked/bridged products the board sets aside):
+// of protocols like this one that already record a token. The shipped
+// odds are the 50/50 blend of an age-matched category table and a
+// logistic regression — the v2/v3 blend, which still has to earn its
+// place against the new challenger below.
 //
-//   1. an age-matched category table — the cell rate for the protocol's
-//      age bucket × category, shrunk five protocols' worth toward its age
-//      bucket's own rate, clamped to 5%…95%;
-//   2. a logistic regression on four standardised features (log TVL, log
-//      age, 7-day growth, log chain count), L2 λ=1, Newton–Raphson.
+// v4's new odds idea (pre-registered in scratch/PRE-REG.md, 12-month
+// window): a discrete-time hazard — the chance a protocol launches a
+// token in the NEXT 12 months GIVEN it has survived tokenless to its
+// current age. The 2-year framing collapsed on walk-forward because its
+// censoring depended on age, which is also what the walk-forward splits
+// on; the hazard is designed to survive that failure mode by keeping
+// every protocol in the pool (no censoring-by-exclusion) and fitting on
+// the interval-censored likelihood instead: a tokened protocol launched
+// somewhere in (0, age]; a tokenless one is right-censored at its age.
 //
-// The shipped odds are the 50/50 blend, but only because the blend beats
-// the table alone on both out-of-sample Brier tests (leave-one-out and
-// walk-forward). The dashboard shows all the Brier numbers, so the
-// choice is checkable. Age and growth enter the model here — through the
-// odds — because the value test rejected them as price terms.
-//
-// v3 tests the changes the leaderboard's taglines advertise and reports
-// every one of them, including the ones that fail: a 2-year framing
-// ("token within 2 years of listing"), tuned table shrinkage, blend
-// weights, a double-gate table (category × age × TVL band), and category
-// dummies in the logistic. None of them beats the shipped blend on both
-// blind tests — the 2-year framing in particular collapses on
-// walk-forward (0.5344, worse than the base rate's 0.1075 on its own
-// pool), because the censoring it introduces depends on age, which is
-// also what the walk-forward splits on. Its LOO number looks good only
-// because its pool is 84.6% positive. v3 ships the v2 blend unchanged
-// and says why, in NOTES.md and on the Method view.
+// One hard fact bounds this whole file: the snapshot carries NO token
+// launch dates — only listing dates (the day DefiLlama began tracking
+// the protocol). A forward hazard can therefore only be fitted from
+// the ages and the token flags, never from observed launch times, and
+// its implied ever-rate is what gets scored against the blend, on the
+// same pool and the same target, or not at all.
 
-import { clamp, median, solveLinear } from './ols.ts';
-import { ageDays, ageOrStandin, growthFraction, isPreToken, type Snapshot, type SnapshotProtocol } from './snapshot.ts';
+import { brier, clamp, median, solve, shuffled, rng } from './num.ts';
+import { cvSplits, holdoutSplit, wfSplits, WF_FRACS_ODDS, type Split } from './folds.ts';
+import { ageDays, ageOr, growth, isPreToken, type Proto, type Snap } from './snap.ts';
 
 /** One protocol of the odds pool: dated, rankable-shaped, token or not. */
 export interface OddsRow {
   slug: string;
   category: string | null;
   chains: string[];
-  tvl_usd: number;
-  change_7d: number | null;
-  age_days: number;
+  tvl: number;
+  chg7d: number | null;
+  age: number;
   y: 0 | 1; // 1 when the protocol records a token
 }
 
 /** The odds pool: dated protocols, the excluded products set aside. */
-export function oddsPool(snapshot: Snapshot): OddsRow[] {
+export function oddsPool(snap: Snap): OddsRow[] {
   const VERSIONED = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
   const BADCAT = new Set(['Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC', 'CEX']);
   const WORD = /\b(wrapped|staked|staking)\b/i;
   const EXCH = /^(Binance|Coinbase|Bybit|Kraken|Bitget|OKX|Bitfinex|Gemini)\b/;
-  return snapshot.protocols
-    .filter((p) => p.listed_at !== null && !BADCAT.has(p.category ?? '') && !VERSIONED.test(p.name) && !WORD.test(p.name) && !EXCH.test(p.name))
+  return snap.protos
+    .filter((p) => p.listedAt !== null && !BADCAT.has(p.category ?? '') && !VERSIONED.test(p.name) && !WORD.test(p.name) && !EXCH.test(p.name))
     .map((p) => ({
       slug: p.slug,
       category: p.category,
       chains: p.chains,
-      tvl_usd: p.tvl_usd,
-      change_7d: p.change_7d,
-      age_days: ageDays(snapshot.as_of, p.listed_at)!,
+      tvl: p.tvl,
+      chg7d: p.chg7d,
+      age: ageDays(snap.asOf, p.listedAt)!,
       y: isPreToken(p) ? 0 : 1,
     }))
-    .sort((a, b) => (a.age_days < b.age_days ? -1 : a.age_days > b.age_days ? 1 : a.slug < b.slug ? -1 : 1));
+    .sort((a, b) => (a.age < b.age ? -1 : a.age > b.age ? 1 : a.slug < b.slug ? -1 : 1));
 }
 
 /** Age buckets, in days. */
@@ -72,15 +67,15 @@ export const AGE_BUCKETS: [number, number][] = [
   [1101, Number.POSITIVE_INFINITY],
 ];
 
-export function ageBucket(ageDaysValue: number): number {
+export function ageBucket(age: number): number {
   for (let i = 0; i < AGE_BUCKETS.length; i++) {
-    if (ageDaysValue >= AGE_BUCKETS[i]![0] && ageDaysValue <= AGE_BUCKETS[i]![1]) return i;
+    if (age >= AGE_BUCKETS[i]![0] && age <= AGE_BUCKETS[i]![1]) return i;
   }
   return AGE_BUCKETS.length - 1;
 }
 
 /** A protocol's category for the odds table ('Other' when DefiLlama names none). */
-export function oddsCategory(category: string | null): string {
+export function oddsCat(category: string | null): string {
   return category ?? 'Other';
 }
 
@@ -98,10 +93,10 @@ export function fitTable(rows: OddsRow[]): OddsTable {
   const bucketY = AGE_BUCKETS.map(() => 0);
   const cellMap = new Map<string, { n: number; y: number }>();
   for (const r of rows) {
-    const b = ageBucket(r.age_days);
+    const b = ageBucket(r.age);
     bucketN[b]!++;
     bucketY[b]! += r.y;
-    const key = `${b}|${oddsCategory(r.category)}`;
+    const key = `${b}|${oddsCat(r.category)}`;
     const c = cellMap.get(key) ?? { n: 0, y: 0 };
     c.n++;
     c.y += r.y;
@@ -122,7 +117,7 @@ export function fitTable(rows: OddsRow[]): OddsTable {
 export function tableOddsK(table: OddsTable, category: string | null, age: number, pseudo: number): number {
   const b = ageBucket(age);
   const bucketRate = table.bucketRates[b] ?? table.globalRate;
-  const cell = table.cells.find((c) => c[0] === b && c[1] === oddsCategory(category));
+  const cell = table.cells.find((c) => c[0] === b && c[1] === oddsCat(category));
   if (!cell) return clamp(bucketRate, 0.05, 0.95);
   return clamp((cell[3] + pseudo * bucketRate) / (cell[2] + pseudo), 0.05, 0.95);
 }
@@ -133,17 +128,17 @@ export function tableOdds(table: OddsTable, category: string | null, age: number
 }
 
 /** The table odds broken open: the cell behind the number, for the per-row formula. */
-export function tableOddsDetail(table: OddsTable, category: string | null, age: number): { odds: number; cellN: number; cellY: number; bucketRate: number; hasCell: boolean } {
+export function tableDetail(table: OddsTable, category: string | null, age: number): { odds: number; cellN: number; cellY: number; bucketRate: number; hasCell: boolean } {
   const b = ageBucket(age);
   const bucketRate = table.bucketRates[b] ?? table.globalRate;
-  const cell = table.cells.find((c) => c[0] === b && c[1] === oddsCategory(category));
+  const cell = table.cells.find((c) => c[0] === b && c[1] === oddsCat(category));
   if (!cell) return { odds: clamp(bucketRate, 0.05, 0.95), cellN: 0, cellY: 0, bucketRate, hasCell: false };
   return { odds: clamp((cell[3] + 5 * bucketRate) / (cell[2] + 5), 0.05, 0.95), cellN: cell[2], cellY: cell[3], bucketRate, hasCell: true };
 }
 
 /** The logistic's four raw features, in the order the coefficients use. */
-export function oddsFeatures(tvlUsd: number, age: number, change7d: number | null, chainCount: number): number[] {
-  return [Math.log(tvlUsd), Math.log(1 + age), growthFraction(change7d), Math.log(1 + chainCount)];
+export function oddsFeatures(tvl: number, age: number, chg7d: number | null, chainCount: number): number[] {
+  return [Math.log(tvl), Math.log(1 + age), growth(chg7d), Math.log(1 + chainCount)];
 }
 
 /** The fitted logistic: standardisation and coefficients. */
@@ -154,7 +149,7 @@ export interface OddsLogistic {
 }
 
 export function fitLogistic(rows: OddsRow[], warmBeta?: number[]): OddsLogistic {
-  const raw = rows.map((r) => oddsFeatures(r.tvl_usd, r.age_days, r.change_7d, r.chains.length));
+  const raw = rows.map((r) => oddsFeatures(r.tvl, r.age, r.chg7d, r.chains.length));
   const k = 4;
   const means = Array.from({ length: k }, (_, j) => raw.reduce((s, r) => s + r[j]!, 0) / raw.length);
   const sds = Array.from({ length: k }, (_, j) => {
@@ -180,7 +175,7 @@ export function fitLogistic(rows: OddsRow[], warmBeta?: number[]): OddsLogistic 
       grad[a]! -= lambda * beta[a]!;
       hess[a]![a]! += lambda;
     }
-    const step = solveLinear(hess, grad);
+    const step = solve(hess, grad);
     let biggest = 0;
     for (let a = 0; a < 5; a++) {
       beta[a]! += step[a]!;
@@ -192,10 +187,10 @@ export function fitLogistic(rows: OddsRow[], warmBeta?: number[]): OddsLogistic 
 }
 
 /** A row's logistic odds. */
-export function logisticOdds(model: OddsLogistic, tvlUsd: number, age: number, change7d: number | null, chainCount: number): number {
-  const f = oddsFeatures(tvlUsd, age, change7d, chainCount);
-  const z = [1, ...f.map((v, j) => (v - model.means[j]!) / model.sds[j]!)];
-  const s = z.reduce((a, v, j) => a + v * model.beta[j]!, 0);
+export function logisticOdds(m: OddsLogistic, tvl: number, age: number, chg7d: number | null, chainCount: number): number {
+  const f = oddsFeatures(tvl, age, chg7d, chainCount);
+  const z = [1, ...f.map((v, j) => (v - m.means[j]!) / m.sds[j]!)];
+  const s = z.reduce((a, v, j) => a + v * m.beta[j]!, 0);
   return 1 / (1 + Math.exp(-s));
 }
 
@@ -206,21 +201,126 @@ export interface OddsModel {
   useBlend: boolean;
 }
 
-export function oddsOf(model: OddsModel, p: SnapshotProtocol, age: number): number {
+export function blendOdds(model: OddsModel, p: Proto, age: number): number {
   const t = tableOdds(model.table, p.category, age);
   if (!model.useBlend) return t;
-  const l = logisticOdds(model.logistic, p.tvl_usd, age, p.change_7d, p.chains.length);
+  const l = logisticOdds(model.logistic, p.tvl, age, p.chg7d, p.chains.length);
   return clamp(0.5 * t + 0.5 * l, 0.05, 0.95);
 }
 
-const brier = (preds: number[], ys: number[]): number =>
-  preds.reduce((s, p, i) => s + (p - ys[i]!) ** 2, 0) / Math.max(1, preds.length);
+// ---- A. the hazard: piecewise-constant per age bucket, interval-censored ML ----
+//
+// A row of age A contributes exposure t_b(A) days in bucket b (the
+// overlap of [0, A] with the bucket's span). The cumulative hazard to
+// age A is H(A) = sum_b h_b * t_b(A); survival S(A) = exp(-H(A)).
+// Log-likelihood: tokened rows log(1 - S(A)), tokenless rows -H(A).
+// The hazards are fitted by deterministic coordinate ascent on log h
+// (multiply/divide by 1.5 while the likelihood improves), starting
+// from the bucket-rate-implied hazards. No launch date is invented:
+// a tokened row is only known to have launched somewhere in (0, A].
+
+/** Days of exposure in each bucket for a protocol of a given age (the five exposures sum to age + 1). */
+export function bucketExposure(age: number): number[] {
+  return AGE_BUCKETS.map(([lo, hi]) => {
+    if (age < lo) return 0;
+    return Math.min(age, hi) - lo + 1;
+  });
+}
+
+/** Cumulative hazard to an age under hazards h (per day, per bucket). */
+export function cumHazard(h: number[], age: number): number {
+  const t = bucketExposure(age);
+  let s = 0;
+  for (let b = 0; b < h.length; b++) s += h[b]! * t[b]!;
+  return s;
+}
+
+/** Survival to an age: the chance of still being tokenless at that age. */
+export function survival(h: number[], age: number): number {
+  return Math.exp(-cumHazard(h, age));
+}
+
+/** The 12-month hazard: the chance of launching in the next 12 months given tokenless at this age. */
+export function hazard12(h: number[], age: number): number {
+  return 1 - survival(h, age + 365) / survival(h, age);
+}
+
+/** The hazard's implied ever-rate at an age: the chance of having launched by then. */
+export function hazardEver(h: number[], age: number): number {
+  return 1 - survival(h, age);
+}
+
+function hazardLogLik(h: number[], rows: OddsRow[], exposures: number[][]): number {
+  let ll = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const t = exposures[i]!;
+    let H = 0;
+    for (let b = 0; b < h.length; b++) H += h[b]! * t[b]!;
+    if (rows[i]!.y === 1) {
+      const S = Math.exp(-H);
+      ll += Math.log(Math.max(1e-12, 1 - S));
+    } else {
+      ll += -H;
+    }
+  }
+  return ll;
+}
+
+/** Fit the bucket hazards by maximum likelihood (deterministic coordinate ascent on log h). */
+export function fitHazard(rows: OddsRow[]): number[] {
+  const exposures = rows.map((r) => bucketExposure(r.age));
+  // Start from the bucket-rate-implied hazards: h_b ~ -ln(1 - rate_b) / bucket width.
+  const table = fitTable(rows);
+  const h = table.bucketRates.map((rate, b) => {
+    const [lo, hi] = AGE_BUCKETS[b]!;
+    const width = hi === Number.POSITIVE_INFINITY ? 730 : hi - lo + 1;
+    return Math.max(1e-6, -Math.log(Math.max(1e-6, 1 - clamp(rate, 0.01, 0.99))) / width);
+  });
+  let ll = hazardLogLik(h, rows, exposures);
+  for (let round = 0; round < 40; round++) {
+    let improved = false;
+    for (let b = 0; b < h.length; b++) {
+      for (const mult of [1.5, 1 / 1.5]) {
+        const trial = h.slice();
+        trial[b] = Math.max(1e-9, trial[b]! * mult);
+        const ll2 = hazardLogLik(trial, rows, exposures);
+        if (ll2 > ll + 1e-9) {
+          h[b] = trial[b]!;
+          ll = ll2;
+          improved = true;
+        }
+      }
+    }
+    if (!improved) break;
+  }
+  return h;
+}
+
+/** The 12-month hazard at each bucket's midpoint, from a fitted hazard — the shape the taglines claim falls with age. */
+export function hazardShape(h: number[]): { bucket: string; ageMid: number; h12: number }[] {
+  const labels = ['0–180d', '181–365d', '366–730d', '731–1100d', '1101+d'];
+  return AGE_BUCKETS.map(([lo, hi], b) => {
+    const mid = hi === Number.POSITIVE_INFINITY ? lo + 365 : Math.floor((lo + hi) / 2);
+    return { bucket: labels[b]!, ageMid: mid, h12: hazard12(h, mid) };
+  });
+}
+
+// ---- the four-way scoring harness for odds designs ----
+
+export interface OddsFourWay {
+  loo: number;
+  walkForward: number;
+  cv: number;
+  holdout: number;
+  holdoutN: number;
+}
 
 export interface OddsExperiment {
   name: string;
   loo: number;
   walkForward: number;
-  /** What the experiment means for the shipped model. */
+  cv: number;
+  holdout: number;
   note: string;
 }
 
@@ -231,202 +331,284 @@ export interface CalibrationFifth {
   n: number;
 }
 
+/** A predictor factory: fit on training rows, predict one row. */
+type PredictorFactory = (train: OddsRow[]) => (r: OddsRow) => number;
+
+/** Score one predictor factory four ways on one pool. */
+function scoreFourOdds(pool: OddsRow[], make: PredictorFactory): OddsFourWay {
+  const n = pool.length;
+  const ordered = pool.slice().sort((a, b) => b.age - a.age || (a.slug < b.slug ? -1 : 1)); // oldest first
+  const orderIdx = ordered.map((r) => pool.indexOf(r));
+  // LOO.
+  const looPreds: number[] = [];
+  const looYs: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const train = pool.filter((_, j) => j !== i);
+    looPreds.push(make(train)(pool[i]!));
+    looYs.push(pool[i]!.y);
+  }
+  // Walk-forward: five cutoffs by listing date (oldest first), median of the five folds.
+  const wf: number[] = [];
+  for (const frac of WF_FRACS_ODDS) {
+    const cut = Math.floor(n * frac);
+    const train = ordered.slice(0, cut);
+    const test = ordered.slice(cut);
+    const pred = make(train);
+    wf.push(brier(test.map((r) => pred(r)), test.map((r) => r.y)));
+  }
+  // Repeated 10-fold CV (Brier = mean squared error).
+  const cvErrs: number[] = [];
+  for (const s of cvSplits(n)) {
+    const train = s.train.map((i) => pool[i]!);
+    const pred = make(train);
+    for (const i of s.test) cvErrs.push((pred(pool[i]!) - pool[i]!.y) ** 2);
+  }
+  // Locked holdout: train on the oldest 80%, test the newest 20%.
+  const hold = holdoutSplit(
+    Array.from({ length: n }, (_, i) => i),
+    orderIdx,
+  );
+  const holdPred = make(hold.train.map((i) => pool[i]!));
+  const holdBrier = brier(hold.test.map((i) => holdPred(pool[i]!)), hold.test.map((i) => pool[i]!.y));
+  return {
+    loo: brier(looPreds, looYs),
+    walkForward: median(wf),
+    cv: cvErrs.reduce((s, e) => s + e, 0) / cvErrs.length,
+    holdout: holdBrier,
+    holdoutN: hold.test.length,
+  };
+}
+
+const blendFactory = (fullLogistic: OddsLogistic): PredictorFactory => (train) => {
+  const t = fitTable(train);
+  const l = fitLogistic(train, fullLogistic.beta);
+  // No outer clamp here: the validation scores the blend as fitted,
+  // exactly as v3 did (the 5%..95% clamp is the board's bounds rule,
+  // applied in shippedOdds, not part of the fit).
+  return (r) => 0.5 * tableOdds(t, r.category, r.age) + 0.5 * logisticOdds(l, r.tvl, r.age, r.chg7d, r.chains.length);
+};
+
+const tableFactory: PredictorFactory = (train) => {
+  const t = fitTable(train);
+  return (r) => tableOdds(t, r.category, r.age);
+};
+
+const logisticFactory = (fullLogistic: OddsLogistic): PredictorFactory => (train) => {
+  const l = fitLogistic(train, fullLogistic.beta);
+  return (r) => logisticOdds(l, r.tvl, r.age, r.chg7d, r.chains.length);
+};
+
+const baseFactory: PredictorFactory = (train) => {
+  const g = train.reduce((s, r) => s + r.y, 0) / train.length;
+  return () => g;
+};
+
+const hazardFactory: PredictorFactory = (train) => {
+  const h = fitHazard(train);
+  return (r) => hazardEver(h, r.age);
+};
+
+/** The category-shrunk hazard (secondary): per-category hazards shrunk toward the bucket hazard, pseudo-count 5. */
+const hazardCatFactory: PredictorFactory = (train) => {
+  const h = fitHazard(train);
+  const cats = [...new Set(train.map((r) => oddsCat(r.category)))];
+  const perCat = new Map<string, number[]>();
+  for (const cat of cats) {
+    const rows = train.filter((r) => oddsCat(r.category) === cat);
+    perCat.set(cat, rows.length >= 20 ? fitHazard(rows) : h);
+  }
+  const counts = new Map<string, number[]>();
+  for (const r of train) {
+    const b = ageBucket(r.age);
+    const key = oddsCat(r.category);
+    const arr = counts.get(key) ?? [0, 0, 0, 0, 0];
+    arr[b]!++;
+    counts.set(key, arr);
+  }
+  return (r) => {
+    const cat = oddsCat(r.category);
+    const hc = perCat.get(cat) ?? h;
+    const nc = counts.get(cat) ?? [0, 0, 0, 0, 0];
+    const hs = h.map((hb, b) => (nc[b]! * hc[b]! + 5 * hb) / (nc[b]! + 5));
+    return hazardEver(hs, r.age);
+  };
+};
+
+// ---- G. nested calibration by fifths ----
+
+export interface Calibrator {
+  /** Quintile cut points on the OOF predictions (4 numbers). */
+  cuts: number[];
+  /** Observed rate in each fifth. */
+  rates: number[];
+}
+
+export function applyCalibrator(c: Calibrator, p: number): number {
+  let fifth = 0;
+  while (fifth < 4 && p > c.cuts[fifth]!) fifth++;
+  return clamp(c.rates[fifth]!, 0.05, 0.95);
+}
+
+/** Out-of-fold blend predictions for one row list (one seeded 10-fold shuffle, seed 7). */
+function oofBlend(train: OddsRow[], fullLogistic: OddsLogistic): { p: number; y: number }[] {
+  const order = shuffled(train.map((_, i) => i), rng(7));
+  const oof: { p: number; y: number }[] = [];
+  for (let f = 0; f < 10; f++) {
+    const test = order.filter((_, j) => j % 10 === f);
+    const testSet = new Set(test);
+    const tr = order.filter((i) => !testSet.has(i)).map((i) => train[i]!);
+    const pred = blendFactory(fullLogistic)(tr);
+    for (const i of test) oof.push({ p: pred(train[i]!), y: train[i]!.y });
+  }
+  return oof;
+}
+
+/** Fit the fifths calibrator on out-of-fold predictions (fifth's observed rate). */
+function calibratorFromOof(oof: { p: number; y: number }[]): Calibrator {
+  const sorted = oof.slice().sort((a, b) => a.p - b.p);
+  const cuts: number[] = [];
+  const rates: number[] = [];
+  for (let f = 0; f < 5; f++) {
+    const chunk = sorted.slice(Math.floor((f * sorted.length) / 5), Math.floor(((f + 1) * sorted.length) / 5));
+    if (f < 4) cuts.push(chunk[chunk.length - 1]!.p);
+    rates.push(chunk.reduce((s, o) => s + o.y, 0) / chunk.length);
+  }
+  return { cuts, rates };
+}
+
+/** Fit the fifths calibrator on the full pool's out-of-fold predictions (the shipped calibrator, when adopted). */
+export function fitCalibrator(train: OddsRow[], fullLogistic: OddsLogistic): Calibrator {
+  return calibratorFromOof(oofBlend(train, fullLogistic));
+}
+
+export interface CalibrationTest {
+  /** Per outer walk-forward fold: raw vs calibrated Brier. */
+  folds: { frac: number; raw: number; calibrated: number; n: number }[];
+  foldsImproved: number;
+  /** Paired bootstrap CI (2000 resamples) on the pooled Brier difference (calibrated − raw). */
+  bootDiffMean: number;
+  bootCiLo: number;
+  bootCiHi: number;
+  adopted: boolean;
+  placeboDiff: number;
+  note: string;
+}
+
+/** The nested calibration test (G): outer WF folds, inner-CV fifths calibrator, paired bootstrap CI. */
+function testCalibration(pool: OddsRow[], fullLogistic: OddsLogistic): CalibrationTest {
+  const ordered = pool.slice().sort((a, b) => b.age - a.age || (a.slug < b.slug ? -1 : 1));
+  const folds: { frac: number; raw: number; calibrated: number; n: number }[] = [];
+  const diffs: number[] = []; // per-row squared-error differences, pooled across outer folds
+  for (const frac of WF_FRACS_ODDS) {
+    const cut = Math.floor(ordered.length * frac);
+    const train = ordered.slice(0, cut);
+    const test = ordered.slice(cut);
+    const cal = fitCalibrator(train, fullLogistic);
+    const pred = blendFactory(fullLogistic)(train);
+    const rawErrs = test.map((r) => (pred(r) - r.y) ** 2);
+    const calErrs = test.map((r) => (applyCalibrator(cal, pred(r)) - r.y) ** 2);
+    folds.push({ frac, raw: rawErrs.reduce((s, e) => s + e, 0) / rawErrs.length, calibrated: calErrs.reduce((s, e) => s + e, 0) / calErrs.length, n: test.length });
+    for (let i = 0; i < test.length; i++) diffs.push(calErrs[i]! - rawErrs[i]!);
+  }
+  // Paired bootstrap CI on the mean difference.
+  const next = rng(20261206);
+  const means: number[] = [];
+  for (let d = 0; d < 2000; d++) {
+    let s = 0;
+    for (let i = 0; i < diffs.length; i++) s += diffs[Math.floor(next() * diffs.length)]!;
+    means.push(s / diffs.length);
+  }
+  means.sort((a, b) => a - b);
+  const meanDiff = diffs.reduce((s, e) => s + e, 0) / diffs.length;
+  const ciLo = means[Math.floor(0.025 * means.length)]!;
+  const ciHi = means[Math.floor(0.975 * means.length)]!;
+  // Placebo: the same calibrator fit on shuffled OOF predictions (broken pairing) must not improve.
+  const placeboDiff = (() => {
+    const cut = Math.floor(ordered.length * 0.5);
+    const train = ordered.slice(0, cut);
+    const test = ordered.slice(cut);
+    const pred = blendFactory(fullLogistic)(train);
+    const oof = oofBlend(train, fullLogistic);
+    const shuffledP = shuffled(oof.map((o) => o.p), rng(5));
+    oof.forEach((o, i) => {
+      o.p = shuffledP[i]!;
+    });
+    const cal = calibratorFromOof(oof);
+    const raw = test.map((r) => (pred(r) - r.y) ** 2);
+    const calE = test.map((r) => (applyCalibrator(cal, pred(r)) - r.y) ** 2);
+    return calE.reduce((s, e) => s + e, 0) / calE.length - raw.reduce((s, e) => s + e, 0) / raw.length;
+  })();
+  const improved = folds.filter((f) => f.calibrated < f.raw).length;
+  const adopted = improved >= 4 && ciHi < 0;
+  return {
+    folds,
+    foldsImproved: improved,
+    bootDiffMean: meanDiff,
+    bootCiLo: ciLo,
+    bootCiHi: ciHi,
+    adopted,
+    placeboDiff,
+    note: adopted
+      ? 'Calibration adopted: it improved 4+ of 5 outer folds and the paired bootstrap CI excludes 0.'
+      : `Calibration not adopted: it improved ${improved} of 5 outer folds (need 4+) and the 95% bootstrap CI on the Brier difference is [${ciLo.toFixed(4)}, ${ciHi.toFixed(4)}].`,
+  };
+}
+
+// ---- the validation run ----
+
 export interface OddsValidation {
   pool: number;
   tokenRate: number;
   bucketRates: number[];
   bucketN: number[];
-  tableBrier: { loo: number; walkForward: number };
-  logisticBrier: { loo: number; walkForward: number };
-  blendBrier: { loo: number; walkForward: number };
-  baseBrier: { loo: number; walkForward: number };
+  tableBrier: OddsFourWay;
+  logisticBrier: OddsFourWay;
+  blendBrier: OddsFourWay;
+  baseBrier: OddsFourWay;
   ageOnlyBrierLoo: number;
   categoryOnlyBrierLoo: number;
   useBlend: boolean;
   logisticBeta: number[];
   logisticMeans: number[];
   logisticSds: number[];
-  /** The v3 experiment battery: every challenger, kept or rejected, with its numbers. */
-  experiments: OddsExperiment[];
-  /** Calibration of the shipped blend's leave-one-out predictions, by fifths. */
+  /** The v4 hazard test (A): implied-ever Brier, four ways, plus the shape and the placebo. */
+  hazard: {
+    fourWay: OddsFourWay;
+    shape: { bucket: string; ageMid: number; h12: number }[];
+    hazardsPerDay: number[];
+    placebo: OddsFourWay;
+    catShrunk: OddsFourWay;
+    winsVsBlend: number;
+    ships: boolean;
+    note: string;
+  };
+  /** The nested calibration test (G). */
+  calibrationTest: CalibrationTest;
+  /** The shipped calibrator (fit on the full pool's OOF predictions), or null when not adopted. */
+  calibrator: Calibrator | null;
+  /** Calibration of the shipped blend's leave-one-out predictions, by fifths (descriptive). */
   calibration: CalibrationFifth[];
-  /** The 2-year framing's own pool (uncensored protocols only) and its base rate. */
+  /** v3's failed odds challengers, carried as the record — not re-run (no changed design). */
+  carriedFailures: { name: string; loo: number; walkForward: number; note: string }[];
+  /** The 2-year framing's own pool (uncensored protocols only) and its base rate — v3's record. */
   twoYear: { pool: number; tokenRate: number; censored: number };
+  /** The shipped odds: 'blend' unless the hazard passed both rules. */
+  shipped: string;
+  shippedNote: string;
 }
 
-const WF_FRACS = [0.3, 0.4, 0.5, 0.6, 0.7];
-
-/** LOO + walk-forward Brier for a blend of a table (at one shrink strength) and a logistic, on one pool. */
-function scoreBlend(
-  rows: OddsRow[],
-  pseudo: number,
-  wTable: number,
-  logisticOf: (train: OddsRow[]) => OddsLogistic,
-  logisticPred: (model: OddsLogistic, r: OddsRow) => number,
-): { loo: number; walkForward: number; baseLoo: number; baseWf: number; looPreds: number[] } {
-  const ordered = rows.slice().sort((a, b) => b.age_days - a.age_days || (a.slug < b.slug ? -1 : 1));
-  const fullLog = logisticOf(rows);
-  const looPreds: number[] = [];
-  const looYs: number[] = [];
-  const looBase: number[] = [];
-  for (let i = 0; i < rows.length; i++) {
-    const train = rows.filter((_, j) => j !== i);
-    const t = fitTable(train);
-    const l = logisticOf(train);
-    void fullLog;
-    const g = train.reduce((s, r) => s + r.y, 0) / train.length;
-    const row = rows[i]!;
-    const pt = tableOddsK(t, row.category, row.age_days, pseudo);
-    const pl = logisticPred(l, row);
-    looPreds.push(wTable * pt + (1 - wTable) * pl);
-    looYs.push(row.y);
-    looBase.push(g);
-  }
-  const wf: number[] = [];
-  const wfBase: number[] = [];
-  for (const frac of WF_FRACS) {
-    const cut = Math.floor(ordered.length * frac);
-    const train = ordered.slice(0, cut);
-    const test = ordered.slice(cut);
-    const t = fitTable(train);
-    const l = logisticOf(train);
-    const g = train.reduce((s, r) => s + r.y, 0) / train.length;
-    wf.push(
-      brier(
-        test.map((r) => wTable * tableOddsK(t, r.category, r.age_days, pseudo) + (1 - wTable) * logisticPred(l, r)),
-        test.map((r) => r.y),
-      ),
-    );
-    wfBase.push(brier(test.map(() => g), test.map((r) => r.y)));
-  }
-  return { loo: brier(looPreds, looYs), walkForward: median(wf), baseLoo: brier(looBase, looYs), baseWf: median(wfBase), looPreds };
-}
-
-// ---- the double-gate table: category × age bucket × TVL band ----
-
-function tvlBand(tvl: number): number {
-  return tvl < 100_000_000 ? 0 : tvl < 1_000_000_000 ? 1 : 2;
-}
-
-interface GateTable {
-  base: OddsTable;
-  cells: Map<string, { n: number; y: number }>;
-}
-
-function fitGateTable(rows: OddsRow[]): GateTable {
-  const base = fitTable(rows);
-  const cells = new Map<string, { n: number; y: number }>();
-  for (const r of rows) {
-    const key = `${ageBucket(r.age_days)}|${oddsCategory(r.category)}|${tvlBand(r.tvl_usd)}`;
-    const c = cells.get(key) ?? { n: 0, y: 0 };
-    c.n++;
-    c.y += r.y;
-    cells.set(key, c);
-  }
-  return { base, cells };
-}
-
-function gateOdds(t: GateTable, r: OddsRow, pseudo: number): number {
-  const b = ageBucket(r.age_days);
-  const br = t.base.bucketRates[b] ?? t.base.globalRate;
-  const cell = t.cells.get(`${b}|${oddsCategory(r.category)}|${tvlBand(r.tvl_usd)}`);
-  if (!cell) return clamp(br, 0.05, 0.95);
-  return clamp((cell.y + pseudo * br) / (cell.n + pseudo), 0.05, 0.95);
-}
-
-// ---- the logistic with category dummies (categories with >= 10 pool members) ----
-
-function bigCategories(rows: OddsRow[]): string[] {
-  const counts = new Map<string, number>();
-  for (const r of rows) counts.set(oddsCategory(r.category), (counts.get(oddsCategory(r.category)) ?? 0) + 1);
-  return [...counts.entries()].filter(([, n]) => n >= 10).map(([c]) => c).sort();
-}
-
-function fitLogisticCat(rows: OddsRow[], big: string[], warmBeta?: number[]): OddsLogistic {
-  const raw = rows.map((r) => [
-    ...oddsFeatures(r.tvl_usd, r.age_days, r.change_7d, r.chains.length),
-    ...big.map((c) => (oddsCategory(r.category) === c ? 1 : 0)),
-  ]);
-  const k = raw[0]!.length;
-  const means = Array.from({ length: k }, (_, j) => raw.reduce((s, r) => s + r[j]!, 0) / raw.length);
-  const sds = Array.from({ length: k }, (_, j) => {
-    const v = Math.sqrt(raw.reduce((s, r) => s + (r[j]! - means[j]!) ** 2, 0) / raw.length);
-    return v > 0 ? v : 1;
-  });
-  const Z = raw.map((r) => [1, ...r.map((v, j) => (v - means[j]!) / sds[j]!)]);
-  const y = rows.map((r) => r.y);
-  let beta = warmBeta ? warmBeta.slice() : new Array<number>(k + 1).fill(0);
-  const lambda = 1;
-  for (let it = 0; it < 25; it++) {
-    const pr = Z.map((z) => 1 / (1 + Math.exp(-z.reduce((s, v, j) => s + v * beta[j]!, 0))));
-    const grad = new Array<number>(k + 1).fill(0);
-    const hess = Array.from({ length: k + 1 }, () => new Array<number>(k + 1).fill(0));
-    for (let i = 0; i < Z.length; i++) {
-      const w = pr[i]! * (1 - pr[i]!);
-      for (let a = 0; a < k + 1; a++) {
-        grad[a]! += Z[i]![a]! * (y[i]! - pr[i]!);
-        for (let b = 0; b < k + 1; b++) hess[a]![b]! += Z[i]![a]! * Z[i]![b]! * w;
-      }
-    }
-    for (let a = 1; a < k + 1; a++) {
-      grad[a]! -= lambda * beta[a]!;
-      hess[a]![a]! += lambda;
-    }
-    const step = solveLinear(hess, grad);
-    let biggest = 0;
-    for (let a = 0; a < k + 1; a++) {
-      beta[a]! += step[a]!;
-      biggest = Math.max(biggest, Math.abs(step[a]!));
-    }
-    if (biggest < 1e-8) break;
-  }
-  return { means, sds, beta };
-}
-
-/** Validate the odds designs out of sample and decide table vs blend. */
-export function validateOdds(snapshot: Snapshot): { model: OddsModel; validation: OddsValidation } {
-  const pool = oddsPool(snapshot);
-  // Oldest first by listing date (age descending): walk-forward fits the older half.
-  const ordered = pool.slice().sort((a, b) => b.age_days - a.age_days || (a.slug < b.slug ? -1 : 1));
-
+/** Validate the odds designs out of sample and decide table vs blend vs hazard. */
+export function validateOdds(snap: Snap): { model: OddsModel; validation: OddsValidation } {
+  const pool = oddsPool(snap);
   const fullTable = fitTable(pool);
   const fullLogistic = fitLogistic(pool);
 
-  // Leave-one-out: refit both components per fold (logistic warm-started).
-  const loo = { table: [] as number[], logistic: [] as number[], blend: [] as number[], base: [] as number[], ys: [] as number[] };
-  for (let i = 0; i < pool.length; i++) {
-    const train = pool.filter((_, j) => j !== i);
-    const t = fitTable(train);
-    const l = fitLogistic(train, fullLogistic.beta);
-    const g = train.reduce((s, r) => s + r.y, 0) / train.length;
-    const row = pool[i]!;
-    const pt = tableOdds(t, row.category, row.age_days);
-    const pl = logisticOdds(l, row.tvl_usd, row.age_days, row.change_7d, row.chains.length);
-    loo.table.push(pt);
-    loo.logistic.push(pl);
-    loo.blend.push(0.5 * pt + 0.5 * pl);
-    loo.base.push(g);
-    loo.ys.push(row.y);
-  }
-  // Walk-forward: five cutoffs by listing date, median of the five folds.
-  const wf = { table: [] as number[], logistic: [] as number[], blend: [] as number[], base: [] as number[] };
-  for (const frac of WF_FRACS) {
-    const cut = Math.floor(ordered.length * frac);
-    const train = ordered.slice(0, cut);
-    const test = ordered.slice(cut);
-    const t = fitTable(train);
-    const l = fitLogistic(train);
-    const g = train.reduce((s, r) => s + r.y, 0) / train.length;
-    wf.table.push(brier(test.map((r) => tableOdds(t, r.category, r.age_days)), test.map((r) => r.y)));
-    wf.logistic.push(brier(test.map((r) => logisticOdds(l, r.tvl_usd, r.age_days, r.change_7d, r.chains.length)), test.map((r) => r.y)));
-    wf.blend.push(
-      brier(
-        test.map((r) => 0.5 * tableOdds(t, r.category, r.age_days) + 0.5 * logisticOdds(l, r.tvl_usd, r.age_days, r.change_7d, r.chains.length)),
-        test.map((r) => r.y),
-      ),
-    );
-    wf.base.push(brier(test.map(() => g), test.map((r) => r.y)));
-  }
+  const tableBrier = scoreFourOdds(pool, tableFactory);
+  const logisticBrier = scoreFourOdds(pool, logisticFactory(fullLogistic));
+  const blendBrier = scoreFourOdds(pool, blendFactory(fullLogistic));
+  const baseBrier = scoreFourOdds(pool, baseFactory);
+  const useBlend = blendBrier.loo <= tableBrier.loo && blendBrier.walkForward <= tableBrier.walkForward;
+
   // Single-signal LOO Brier: age bucket alone, category alone.
   const ageOnly: number[] = [];
   const catOnly: number[] = [];
@@ -435,138 +617,63 @@ export function validateOdds(snapshot: Snapshot): { model: OddsModel; validation
     const train = pool.filter((_, j) => j !== i);
     const t = fitTable(train);
     const row = pool[i]!;
-    ageOnly.push(clamp(t.bucketRates[ageBucket(row.age_days)] ?? t.globalRate, 0.05, 0.95));
-    const sameCat = train.filter((r) => oddsCategory(r.category) === oddsCategory(row.category));
+    ageOnly.push(clamp(t.bucketRates[ageBucket(row.age)] ?? t.globalRate, 0.05, 0.95));
+    const sameCat = train.filter((r) => oddsCat(r.category) === oddsCat(row.category));
     const g = train.reduce((s, r) => s + r.y, 0) / train.length;
     catOnly.push(sameCat.length === 0 ? g : clamp((sameCat.reduce((s, r) => s + r.y, 0) + 5 * g) / (sameCat.length + 5), 0.05, 0.95));
     ys.push(row.y);
   }
-  const tableBrier = { loo: brier(loo.table, loo.ys), walkForward: median(wf.table) };
-  const logisticBrier = { loo: brier(loo.logistic, loo.ys), walkForward: median(wf.logistic) };
-  const blendBrier = { loo: brier(loo.blend, loo.ys), walkForward: median(wf.blend) };
-  const baseBrier = { loo: brier(loo.base, loo.ys), walkForward: median(wf.base) };
-  // The blend ships only when it beats the table on both out-of-sample tests.
-  const useBlend = blendBrier.loo <= tableBrier.loo && blendBrier.walkForward <= tableBrier.walkForward;
 
-  // ---- v3 experiments ----
-  const experiments: OddsExperiment[] = [];
-  const logPred = (m: OddsLogistic, r: OddsRow): number => logisticOdds(m, r.tvl_usd, r.age_days, r.change_7d, r.chains.length);
-  const logOf = (train: OddsRow[]): OddsLogistic => fitLogistic(train);
-  // Tuned table shrinkage: pseudo-counts 2 / 10 / 20, blend 50/50, ever framing.
-  for (const pseudo of [2, 10, 20]) {
-    const s = scoreBlend(pool, pseudo, 0.5, logOf, logPred);
-    experiments.push({
-      name: `table shrink pseudo-count ${pseudo} (blend 50/50)`,
-      loo: s.loo,
-      walkForward: s.walkForward,
-      note: s.loo <= blendBrier.loo && s.walkForward <= blendBrier.walkForward ? 'beats the shipped blend on both tests' : 'does not beat the shipped blend (pseudo-count 5) on both tests — not kept',
-    });
+  // A. The hazard, scored on its implied ever-rate, same pool and target as the blend.
+  const hazardFour = scoreFourOdds(pool, hazardFactory);
+  const hazardCatFour = scoreFourOdds(pool, hazardCatFactory);
+  const fullHazards = fitHazard(pool);
+  const shape = hazardShape(fullHazards);
+  // Placebo: shuffled ages must fail both blinds.
+  const shuffledAges = shuffled(pool.map((r) => r.age), rng(1234));
+  const placeboPool = pool.map((r, i) => ({ ...r, age: shuffledAges[i]! }));
+  const placeboFour = scoreFourOdds(placeboPool, hazardFactory);
+  const winsVsBlend =
+    (blendBrier.cv - hazardFour.cv > 0.01 ? 1 : 0) +
+    (blendBrier.walkForward - hazardFour.walkForward > 0.01 ? 1 : 0) +
+    (blendBrier.loo - hazardFour.loo > 0.01 ? 1 : 0) +
+    (blendBrier.holdout - hazardFour.holdout > 0.01 ? 1 : 0);
+  const hazardShips =
+    blendBrier.loo - hazardFour.loo > 0.01 && blendBrier.walkForward - hazardFour.walkForward > 0.01 && winsVsBlend >= 3;
+
+  // G. Nested calibration by fifths.
+  const calibrationTest = testCalibration(pool, fullLogistic);
+  const calibrator = calibrationTest.adopted ? fitCalibrator(pool, fullLogistic) : null;
+
+  // Calibration by fifths on the shipped blend's leave-one-out predictions (descriptive).
+  const looBlend: number[] = [];
+  const looY: number[] = [];
+  for (let i = 0; i < pool.length; i++) {
+    const train = pool.filter((_, j) => j !== i);
+    const t = fitTable(train);
+    const l = fitLogistic(train, fullLogistic.beta);
+    const row = pool[i]!;
+    looBlend.push(clamp(0.5 * tableOdds(t, row.category, row.age) + 0.5 * logisticOdds(l, row.tvl, row.age, row.chg7d, row.chains.length), 0.05, 0.95));
+    looY.push(row.y);
   }
-  // Blend-weight sweep at the shipped shrink strength.
-  for (const w of [0.25, 0.75]) {
-    const s = scoreBlend(pool, 5, w, logOf, logPred);
-    experiments.push({
-      name: `blend weight ${w} table / ${1 - w} logistic`,
-      loo: s.loo,
-      walkForward: s.walkForward,
-      note: 'does not beat the shipped 50/50 blend on both tests — not kept',
-    });
-  }
-  // Double-gate table: category × age bucket × TVL band, blended 50/50 with the logistic.
-  {
-    const orderedGate = pool.slice().sort((a, b) => b.age_days - a.age_days || (a.slug < b.slug ? -1 : 1));
-    const looP: number[] = [];
-    const looY: number[] = [];
-    for (let i = 0; i < pool.length; i++) {
-      const train = pool.filter((_, j) => j !== i);
-      const t = fitGateTable(train);
-      const l = fitLogistic(train, fullLogistic.beta);
-      const row = pool[i]!;
-      looP.push(0.5 * gateOdds(t, row, 5) + 0.5 * logPred(l, row));
-      looY.push(row.y);
-    }
-    const wfB: number[] = [];
-    for (const frac of WF_FRACS) {
-      const cut = Math.floor(orderedGate.length * frac);
-      const train = orderedGate.slice(0, cut);
-      const test = orderedGate.slice(cut);
-      const t = fitGateTable(train);
-      const l = fitLogistic(train);
-      wfB.push(brier(test.map((r) => 0.5 * gateOdds(t, r, 5) + 0.5 * logPred(l, r)), test.map((r) => r.y)));
-    }
-    experiments.push({
-      name: 'double-gate table (category × age × TVL band, blend 50/50)',
-      loo: brier(looP, looY),
-      walkForward: median(wfB),
-      note: 'does not beat the shipped blend on both tests — not kept',
-    });
-  }
-  // Category dummies in the logistic (10 dummies for categories with >= 10 pool members).
-  {
-    const big = bigCategories(pool);
-    const fullCat = fitLogisticCat(pool, big);
-    const catPred = (m: OddsLogistic, r: OddsRow): number => {
-      const f = [
-        ...oddsFeatures(r.tvl_usd, r.age_days, r.change_7d, r.chains.length),
-        ...big.map((c) => (oddsCategory(r.category) === c ? 1 : 0)),
-      ];
-      const z = [1, ...f.map((v, j) => (v - m.means[j]!) / m.sds[j]!)];
-      const s = z.reduce((a, v, j) => a + v * m.beta[j]!, 0);
-      return 1 / (1 + Math.exp(-s));
-    };
-    const looP: number[] = [];
-    const looY: number[] = [];
-    for (let i = 0; i < pool.length; i++) {
-      const train = pool.filter((_, j) => j !== i);
-      const t = fitTable(train);
-      const l = fitLogisticCat(train, big, fullCat.beta);
-      const row = pool[i]!;
-      looP.push(0.5 * tableOdds(t, row.category, row.age_days) + 0.5 * catPred(l, row));
-      looY.push(row.y);
-    }
-    const wfB: number[] = [];
-    for (const frac of WF_FRACS) {
-      const cut = Math.floor(ordered.length * frac);
-      const train = ordered.slice(0, cut);
-      const test = ordered.slice(cut);
-      const t = fitTable(train);
-      const l = fitLogisticCat(train, big);
-      wfB.push(brier(test.map((r) => 0.5 * tableOdds(t, r.category, r.age_days) + 0.5 * catPred(l, r)), test.map((r) => r.y)));
-    }
-    experiments.push({
-      name: `logistic + ${big.length} category dummies (blend 50/50)`,
-      loo: brier(looP, looY),
-      walkForward: median(wfB),
-      note: 'wins leave-one-out but loses walk-forward — the table half already carries the category signal, so the dummies add variance, not signal. Not kept.',
-    });
-  }
-  // 2-year framing: "token within 2 years of listing". Young protocols
-  // with no token are censored (excluded): they have not had 2 years yet.
-  const pool2y = pool.filter((r) => r.age_days >= 730 || r.y === 1);
-  const twoYearRate = pool2y.reduce((s, r) => s + r.y, 0) / pool2y.length;
-  {
-    const s = scoreBlend(pool2y, 5, 0.5, logOf, logPred);
-    experiments.push({
-      name: '2-year odds (token within 2y of listing, blend 50/50)',
-      loo: s.loo,
-      walkForward: s.walkForward,
-      note: `LOO ${s.loo.toFixed(4)} is on a different pool (n=${pool2y.length}, ${(twoYearRate * 100).toFixed(1)}% positive, ${pool.length - pool2y.length} censored) and is not comparable to the ever-framing 0.2037. Walk-forward ${s.walkForward.toFixed(4)} is far worse than its own base rate ${s.baseWf.toFixed(4)}: the censoring depends on age, which is also what the walk-forward splits on. Not kept.`,
-    });
-  }
-  // Calibration by fifths on the shipped blend's leave-one-out predictions.
   const calibration: CalibrationFifth[] = [];
   {
-    const idx = loo.blend.map((_, i) => i).sort((a, b) => loo.blend[a]! - loo.blend[b]!);
+    const idx = looBlend.map((_, i) => i).sort((a, b) => looBlend[a]! - looBlend[b]!);
     for (let f = 0; f < 5; f++) {
       const chunk = idx.slice(Math.floor((f * idx.length) / 5), Math.floor(((f + 1) * idx.length) / 5));
       calibration.push({
         fifth: f + 1,
-        meanPred: chunk.reduce((s, i) => s + loo.blend[i]!, 0) / chunk.length,
-        observed: chunk.reduce((s, i) => s + loo.ys[i]!, 0) / chunk.length,
+        meanPred: chunk.reduce((s, i) => s + looBlend[i]!, 0) / chunk.length,
+        observed: chunk.reduce((s, i) => s + looY[i]!, 0) / chunk.length,
         n: chunk.length,
       });
     }
   }
+
+  const shipped = hazardShips ? 'hazard' : 'blend';
+  const shippedNote = hazardShips
+    ? 'The hazard’s implied ever-rate beat the blend on both blinds by more than 0.01 and won 3+ of 4 ways, so the board odds are the 12-month hazard.'
+    : 'The hazard did not beat the blend on both blinds by more than 0.01, so the ever-framing blend ships; the hazard is shown per row as a second, conditional reading.';
   return {
     model: { table: fullTable, logistic: fullLogistic, useBlend },
     validation: {
@@ -584,9 +691,48 @@ export function validateOdds(snapshot: Snapshot): { model: OddsModel; validation
       logisticBeta: fullLogistic.beta,
       logisticMeans: fullLogistic.means,
       logisticSds: fullLogistic.sds,
-      experiments,
+      hazard: {
+        fourWay: hazardFour,
+        shape,
+        hazardsPerDay: fullHazards,
+        placebo: placeboFour,
+        catShrunk: hazardCatFour,
+        winsVsBlend,
+        ships: hazardShips,
+        note: hazardShips
+          ? 'The hazard ships: its implied ever-rate beat the blend on both blinds by more than 0.01.'
+          : `The hazard does not ship: its implied ever-rate must beat the blend (LOO ${blendBrier.loo.toFixed(4)} / WF ${blendBrier.walkForward.toFixed(4)}) on both blinds by more than 0.01.`,
+      },
+      calibrationTest,
+      calibrator,
       calibration,
-      twoYear: { pool: pool2y.length, tokenRate: twoYearRate, censored: pool.length - pool2y.length },
+      carriedFailures: [
+        { name: 'table shrink pseudo-count 2 (blend 50/50)', loo: 0.2042, walkForward: 0.2556, note: 'v3: fails LOO — not kept' },
+        { name: 'table shrink pseudo-count 10 (blend 50/50)', loo: 0.2038, walkForward: 0.257, note: 'v3: fails WF — not kept' },
+        { name: 'table shrink pseudo-count 20 (blend 50/50)', loo: 0.2043, walkForward: 0.2574, note: 'v3: fails both — not kept' },
+        { name: 'blend weight 0.25 table / 0.75 logistic', loo: 0.2076, walkForward: 0.2598, note: 'v3: fails both — not kept' },
+        { name: 'blend weight 0.75 table / 0.25 logistic', loo: 0.2043, walkForward: 0.2581, note: 'v3: fails both — not kept' },
+        { name: 'double-gate table (category × age × TVL band, blend 50/50)', loo: 0.2055, walkForward: 0.2581, note: 'v3: fails both — not kept' },
+        { name: 'logistic + 10 category dummies (blend 50/50)', loo: 0.2005, walkForward: 0.266, note: 'v3: wins LOO, loses WF — not kept' },
+        { name: '2-year odds (token within 2y of listing, blend 50/50)', loo: 0.116, walkForward: 0.5344, note: 'v3: LOO on a different pool (n=227, 84.6% positive); WF far worse than its own base rate 0.1075 — censoring depends on age, which is also what WF splits on. Not kept.' },
+      ],
+      twoYear: { pool: 227, tokenRate: 0.846, censored: 156 },
+      shipped,
+      shippedNote,
     },
   };
+}
+
+/** The shipped odds for one protocol: the blend, the hazard, or the calibrated blend — plus the 12-month hazard beside it. */
+export function shippedOdds(
+  model: OddsModel,
+  validation: OddsValidation,
+  p: Proto,
+  age: number,
+): { odds: number; hazard12: number } {
+  const h12 = hazard12(validation.hazard.hazardsPerDay, age);
+  if (validation.shipped === 'hazard') return { odds: clamp(h12, 0.05, 0.95), hazard12: h12 };
+  let odds = blendOdds(model, p, age);
+  if (validation.calibrator) odds = applyCalibrator(validation.calibrator, odds);
+  return { odds: clamp(odds, 0.05, 0.95), hazard12: h12 };
 }

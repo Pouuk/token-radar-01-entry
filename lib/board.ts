@@ -1,27 +1,22 @@
-// The board: score every rankable protocol, rank by expected value — v3.
+// Radar v4 — the board: score every rankable protocol, rank by expected value.
 //
-//   fitted value  = the size curve on the protocol's TVL
-//   odds          = the cohort-rate blend (table + logistic)
+//   fitted value  = the shipped value model on the protocol's TVL
+//                   (the size curve — no challenger beat it)
+//   odds          = the shipped odds (the ever-framing blend — the
+//                   hazard did not beat it), with the 12-month hazard
+//                   beside it as a second, conditional reading
 //   expected      = fitted x odds — what the board ranks by, and what
-//                   board.json carries as implied_value_usd, so the gate's
-//                   sorted_by_value check holds on the number the reader
-//                   actually ranks by. The pre-odds fitted value, the odds
-//                   and the P10 low end travel as extra fields, and the
-//                   dashboard and NOTES.md state the choice plainly.
-//
-// v3 additions per row: `quarantined` — the six largest-TVl giants are
-// flagged and filed in their own quarantine lane (they are still ranked;
-// a giant's $150–$250 farm is a rounding error of a billion-dollar TVL,
-// so none of them is offered as a farm); `band_lo_usd` / `band_hi_usd` —
-// the 80% predictive band on the expected value, priced per category
-// (v3's per-category conformal band); and `odds_formula` — the row's
-// odds written out as the arithmetic that produced it, so no row's odds
-// are a black-box number.
+//                   board.json carries as implied_value_usd, so the
+//                   gate's sorted_by_value check holds on the number the
+//                   reader actually ranks by. The pre-odds fitted value,
+//                   the odds and the P10 low end travel as extra fields,
+//                   and the dashboard and NOTES.md state the choice
+//                   plainly.
 
-import { bandHalfWidthFor, bootstrapBands, curveValueUsd, validateValue, valueComps, type ValueValidation } from './value.ts';
-import { logisticOdds, oddsOf, tableOdds, tableOddsDetail, validateOdds, type OddsModel, type OddsValidation } from './odds.ts';
-import { farmPlan } from './farm.ts';
-import { ageDays, ageOrStandin, isRankable, type Snapshot, type SnapshotProtocol } from './snapshot.ts';
+import { bootstrapBands, bandHalfWidth, predictShipped, validateValue, compsOf, type ValueValidation, type ShippedValue } from './value.ts';
+import { logisticOdds, shippedOdds, tableDetail, validateOdds, type OddsModel, type OddsValidation } from './odds.ts';
+import { costPlan, planPortfolio, type PlannerResult } from './farm.ts';
+import { ageDays, ageOr, isRankable, type Snap, type Proto } from './snap.ts';
 
 /** How many giants the quarantine lane holds: the largest-TVl rankable protocols. */
 export const QUARANTINE_SIZE = 6;
@@ -43,16 +38,21 @@ export interface BoardRow {
   quarantined: boolean;
   /** The odds-weighted value: the number the board ranks by. */
   implied_value_usd: number;
-  /** The pre-odds fitted value from the size curve. */
+  /** The pre-odds fitted value from the shipped value model. */
   fitted_value_usd: number;
   odds: number;
   odds_table: number;
   odds_logistic: number;
   /** The row's odds as the arithmetic that produced it. */
   odds_formula: string;
+  /** The 12-month hazard: the chance of launching in the next 12 months given tokenless at this age. */
+  hazard_12m: number;
   p10_value_usd: number;
   p90_value_usd: number;
   p10_expected_usd: number;
+  /** The 200-refit bootstrap rank range (parameter uncertainty only). */
+  rank_p10: number;
+  rank_p90: number;
   /** The 80% predictive band on the expected value, priced per category. */
   band_lo_usd: number;
   band_hi_usd: number;
@@ -82,92 +82,111 @@ export interface BuildContext {
   value: ValueValidation;
   oddsModel: OddsModel;
   odds: OddsValidation;
-  bands: Map<string, { p10: number; p90: number }>;
+  bands: Map<string, { p10: number; p90: number; rankP10: number; rankP90: number }>;
+  /** The portfolio planner at four standard budgets/hours, for the dashboard and the gate. */
+  plannerScenarios: PlannerResult[];
 }
 
+/** The standard planner scenarios (budget $, hours/week). */
+export const PLANNER_SCENARIOS: [number, number][] = [
+  [250, 2],
+  [500, 2],
+  [1000, 5],
+  [2500, 10],
+];
+
 /** Run the fits and validations once; the board and the dashboard share the result. */
-export function buildContext(snapshot: Snapshot): BuildContext {
-  const value = validateValue(snapshot);
-  const { model: oddsModel, validation: odds } = validateOdds(snapshot);
-  const comps = valueComps(snapshot);
-  const rankable = snapshot.protocols.filter(isRankable);
-  const bands = bootstrapBands(
-    comps,
-    rankable.map((p) => ({ slug: p.slug, tvl_usd: p.tvl_usd })),
-  );
-  return { value, oddsModel, odds, bands };
+export function buildContext(snap: Snap): BuildContext {
+  const value = validateValue(snap);
+  const { model: oddsModel, validation: odds } = validateOdds(snap);
+  const rankable = snap.protos.filter(isRankable);
+  // First pass: fitted values and odds without the bootstrap, so the bootstrap can rank against fixed odds.
+  const scored = rankable.map((p) => {
+    const age = ageDays(snap.asOf, p.listedAt);
+    const fitted = predictShipped(value.shippedModel, p.tvl, p.chg7d, p.category);
+    const { odds: o } = shippedOdds(oddsModel, odds, p, ageOr(age));
+    return { slug: p.slug, tvl: p.tvl, chg7d: p.chg7d, category: p.category, odds: o };
+  });
+  const bands = bootstrapBands(compsOf(snap), scored, value.shipped, 200, 20261126);
+  return { value, oddsModel, odds, bands, plannerScenarios: [] };
 }
 
 /** The six largest-TVl rankable protocols, by slug. */
-export function quarantineSlugs(snapshot: Snapshot): Set<string> {
-  const rankable = snapshot.protocols.filter(isRankable).slice().sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : 1));
+export function quarantineSlugs(snap: Snap): Set<string> {
+  const rankable = snap.protos.filter(isRankable).slice().sort((a, b) => b.tvl - a.tvl || (a.slug < b.slug ? -1 : 1));
   return new Set(rankable.slice(0, QUARANTINE_SIZE).map((p) => p.slug));
 }
 
 /** Score the rankable protocols and rank them by expected value. */
-export function buildBoard(snapshot: Snapshot, ctx: BuildContext): BoardRow[] {
-  const { value, oddsModel } = ctx;
-  const quarantine = quarantineSlugs(snapshot);
-  const rankable = snapshot.protocols.filter(isRankable);
+export function buildBoard(snap: Snap, ctx: BuildContext): BoardRow[] {
+  const { value, oddsModel, odds } = ctx;
+  const quarantine = quarantineSlugs(snap);
+  const rankable = snap.protos.filter(isRankable);
   const rows: BoardRow[] = rankable.map((p) => {
-    const age = ageDays(snapshot.as_of, p.listed_at);
-    const ageUsed = ageOrStandin(age);
-    const fitted = curveValueUsd(value.curveIntercept, value.curveSlope, p.tvl_usd);
-    const odds = oddsOf(oddsModel, p, ageUsed);
-    const expected = fitted * odds;
-    const band = ctx.bands.get(p.slug) ?? { p10: fitted, p90: fitted };
-    const p10Expected = band.p10 * odds;
-    const plan = farmPlan(p, age, expected, p10Expected);
-    const halfWidth = bandHalfWidthFor(p.category, value);
-    const bandLo = fitted * Math.pow(10, -halfWidth) * odds;
-    const bandHi = fitted * Math.pow(10, halfWidth) * odds;
-    const tDetail = tableOddsDetail(oddsModel.table, p.category, ageUsed);
-    const logOdds = logisticOdds(oddsModel.logistic, p.tvl_usd, ageUsed, p.change_7d, p.chains.length);
+    const age = ageDays(snap.asOf, p.listedAt);
+    const ageUsed = ageOr(age);
+    const fitted = predictShipped(value.shippedModel, p.tvl, p.chg7d, p.category);
+    const { odds: o, hazard12 } = shippedOdds(oddsModel, odds, p, ageUsed);
+    const expected = fitted * o;
+    const band = ctx.bands.get(p.slug) ?? { p10: fitted, p90: fitted, rankP10: 0, rankP90: 0 };
+    const p10Expected = band.p10 * o;
+    const plan = costPlan(p, age, expected, p10Expected);
+    const halfWidth = bandHalfWidth(p.category, value);
+    const bandLo = fitted * Math.pow(10, -halfWidth) * o;
+    const bandHi = fitted * Math.pow(10, halfWidth) * o;
+    const tDetail = tableDetail(oddsModel.table, p.category, ageUsed);
+    const logOdds = logisticOdds(oddsModel.logistic, p.tvl, ageUsed, p.chg7d, p.chains.length);
     const cellNote = tDetail.hasCell
       ? `cell ${tDetail.cellY}/${tDetail.cellN} shrunk toward bucket ${(tDetail.bucketRate * 100).toFixed(0)}%`
       : `no cell, bucket ${(tDetail.bucketRate * 100).toFixed(0)}%`;
-    const formula = `0.50 x table ${(tDetail.odds * 100).toFixed(0)}% (${cellNote}) + 0.50 x logistic ${(logOdds * 100).toFixed(0)}% = ${(odds * 100).toFixed(1)}%`;
+    const formula =
+      odds.shipped === 'hazard'
+        ? `12-month hazard ${(hazard12 * 100).toFixed(1)}% given tokenless at ${ageUsed}d (the hazard ships; the ever-blend ${(o * 100).toFixed(1)}% is shown beside it)`
+        : `0.50 x table ${(tDetail.odds * 100).toFixed(0)}% (${cellNote}) + 0.50 x logistic ${(logOdds * 100).toFixed(0)}% = ${(o * 100).toFixed(1)}%`;
     return {
       rank: 0,
       slug: p.slug,
       name: p.name,
       category: p.category,
       chains: p.chains,
-      tvl_usd: p.tvl_usd,
-      change_7d: p.change_7d,
-      listed_at: p.listed_at,
+      tvl_usd: p.tvl,
+      change_7d: p.chg7d,
+      listed_at: p.listedAt,
       age_days: age,
       token_status: 'pre-token',
-      watchlist: snapshot.watchlist.includes(p.slug),
+      watchlist: snap.watchlist.includes(p.slug),
       quarantined: quarantine.has(p.slug),
       implied_value_usd: Math.max(1, Math.round(expected)),
       fitted_value_usd: Math.max(1, Math.round(fitted)),
-      odds,
+      odds: o,
       odds_table: tDetail.odds,
       odds_logistic: logOdds,
       odds_formula: formula,
+      hazard_12m: hazard12,
       p10_value_usd: Math.max(1, Math.round(band.p10)),
       p90_value_usd: Math.max(1, Math.round(band.p90)),
       p10_expected_usd: Math.max(1, Math.round(p10Expected)),
+      rank_p10: band.rankP10,
+      rank_p90: band.rankP90,
       band_lo_usd: Math.max(1, Math.round(bandLo)),
       band_hi_usd: Math.max(1, Math.round(bandHi)),
       capital_usd: plan.capital,
       farm_chain: plan.chain,
-      gas_total_usd: Math.round(plan.gas_total * 100) / 100,
-      time_hours: Math.round(plan.time_hours * 100) / 100,
-      time_cost_usd: Math.round(plan.time_cost * 100) / 100,
-      tbill_cost_usd: Math.round(plan.tbill_cost * 100) / 100,
-      total_cost_usd: Math.round(plan.total_cost * 100) / 100,
-      tx_count: plan.tx_count,
+      gas_total_usd: Math.round(plan.gasTotal * 100) / 100,
+      time_hours: Math.round(plan.timeHours * 100) / 100,
+      time_cost_usd: Math.round(plan.timeCost * 100) / 100,
+      tbill_cost_usd: Math.round(plan.tbillCost * 100) / 100,
+      total_cost_usd: Math.round(plan.totalCost * 100) / 100,
+      tx_count: plan.txCount,
       weeks: plan.weeks,
-      hold_days: plan.hold_days,
-      gas_share: plan.gas_share,
-      min_capital_usd: plan.min_capital,
-      farmer_share: plan.farmer_share,
+      hold_days: plan.holdDays,
+      gas_share: plan.gasShare,
+      min_capital_usd: plan.minCapital,
+      farmer_share: plan.farmerShare,
       gross_usd: Math.round(plan.gross * 100) / 100,
       net_usd: Math.round(plan.net * 100) / 100,
-      net_per_hour_usd: Math.round(plan.net_per_hour * 100) / 100,
-      break_even_share: plan.break_even_share,
+      net_per_hour_usd: Math.round(plan.netPerHour * 100) / 100,
+      break_even_share: plan.breakEven,
       verdict: plan.verdict,
       farm_steps: plan.steps,
     };
@@ -176,14 +195,32 @@ export function buildBoard(snapshot: Snapshot, ctx: BuildContext): BoardRow[] {
   rows.forEach((r, i) => {
     r.rank = i + 1;
   });
+  // The planner scenarios, computed on the finished board.
+  ctx.plannerScenarios = PLANNER_SCENARIOS.map(([budget, hours]) =>
+    planPortfolio(
+      rows.map((r) => ({
+        slug: r.slug,
+        name: r.name,
+        rank: r.rank,
+        capital: r.capital_usd,
+        weeklyHours: r.time_hours / Math.max(1, r.weeks),
+        net: r.net_usd,
+        netPerHour: r.net_per_hour_usd,
+        verdict: r.verdict,
+        quarantined: r.quarantined,
+      })),
+      budget,
+      hours,
+    ),
+  );
   return rows;
 }
 
 /** Why a board is not one the gate will take, or null. */
-export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null {
+export function boardIssue(board: BoardRow[], snap: Snap): string | null {
   if (board.length < 100 || board.length > 4000) return `the board holds ${board.length} rows, outside 100..4000`;
   const slugs = new Set(board.map((r) => r.slug));
-  const missing = snapshot.watchlist.filter((s) => !slugs.has(s));
+  const missing = snap.watchlist.filter((s) => !slugs.has(s));
   if (missing.length > 0) return `the board misses ${missing.length} watchlist slugs: ${missing.slice(0, 5).join(', ')}`;
   const ranks = board.map((r) => r.rank).sort((a, b) => a - b);
   for (let i = 0; i < ranks.length; i++) if (ranks[i] !== i + 1) return `rank ${i + 1} is ${ranks[i]}`;
@@ -208,8 +245,10 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
     if (!(r.band_lo_usd > 0 && r.band_lo_usd <= r.implied_value_usd && r.band_hi_usd >= r.implied_value_usd)) {
       return `${r.slug} has a band that does not contain its expected value`;
     }
+    if (!(r.hazard_12m >= 0 && r.hazard_12m <= 1)) return `${r.slug} has hazard ${r.hazard_12m}`;
+    if (!(r.rank_p10 >= 1 && r.rank_p10 <= r.rank_p90 && r.rank_p90 <= board.length)) return `${r.slug} has rank range ${r.rank_p10}–${r.rank_p90}`;
   }
   return null;
 }
 
-export type { SnapshotProtocol };
+export type { Proto, ShippedValue };

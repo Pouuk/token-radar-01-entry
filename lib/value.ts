@@ -1,68 +1,86 @@
-// The value model and its held-out tests — v3.
+// Radar v4 — the value model and its held-out tests.
 //
 // The question the two-blind test answers: which terms earn their place
 // in the price of a token that does not exist yet? Every candidate is
 // fitted in log10 space on the snapshot's own live-token protocols (the
-// comps), then scored held-out twice — repeated 10-fold cross-validation
-// and a chronological walk-forward by listing date — and a term stays
-// only if it wins both by more than the 0.01 noise margin.
+// comps), then scored held-out four ways — repeated 10-fold CV, a
+// chronological walk-forward by listing date, leave-one-out, and a
+// locked final chronological holdout — and a term ships only if it wins
+// both blinds by more than the 0.01 noise margin AND wins at least 3 of
+// the 4 ways. The four ways and the win rule are stated in the Method
+// view before the results table, not fitted to the results.
 //
-// v3 tests the 3-signal ridge (log TVL + 7-day growth + log age) the
-// way a ridge must be tested: the penalty k is chosen inside the
-// training folds (inner 5-fold CV, never on the reported fold), the
-// features are standardised from the training fold only, the folds are
-// identical to the curve's, a placebo ridge must fail, and a locked
-// final chronological holdout (newest 20% of dated comps) is touched
-// once at the end. Result on this snapshot: the ridge loses both blind
-// tests (CV 0.9249 / walk-forward 0.9998 vs the curve's 0.9178 /
-// 0.9258), so v3 prices on the size curve alone, exactly as v2 did.
-// The numbers are in NOTES.md and on the dashboard's Method view,
-// including the failures — a test that cannot fail proves nothing.
-//
-// What v3 adds to the value model is per-category conformal bands: the
-// 80% predictive band is now priced per category (global fallback where
-// a category has fewer than 8 comps), because the error is not the same
-// everywhere — RWA comps sit close to the curve, Canonical Bridge
-// comps do not. Coverage is checked honestly, one comp at a time
-// against a band built without it.
+// v4's new challengers (pre-registered in scratch/PRE-REG.md): a Huber
+// robust fit (the comp set has known outliers >30x off the line), the
+// Abdududu category-multiple formula (TVL x a shrunk category multiple
+// x a size exponent x bounded momentum), and a one-per-ticker comp set
+// (92 comps instead of 128). v3's failed challengers are not re-run:
+// the 3-signal ridge lost both blinds (CV 0.9249 / WF 0.9998) and the
+// OLS terms below already carry its verdict.
 
-import { clamp, median, olsFit, quantile, ridgeFit, rmse, rng, shuffled } from './ols.ts';
-import { ageDays, ageOrStandin, growthFraction, type Snapshot, type SnapshotProtocol } from './snapshot.ts';
+import { clamp, dot, huber, median, ols, quantile, ridge, rmse, rng, shuffled, solve } from './num.ts';
+import { cvSplits, holdoutSplit, innerSplits, looSplits, pickNested, wfSplits, WF_FRACS_VALUE, type Split } from './folds.ts';
+import { ageDays, ageOr, growth, type Proto, type Snap } from './snap.ts';
 
 /** A live-token protocol the curve is fitted on, with its log10 market cap. */
-export interface ValueComp {
+export interface Comp {
   slug: string;
   name: string;
   category: string | null;
-  chains: string[];
-  tvl_usd: number;
-  change_7d: number | null;
-  age_days: number | null;
-  listed_at: string | null;
-  y: number; // log10(mcap_usd)
+  symbol: string | null;
+  tvl: number;
+  chg7d: number | null;
+  age: number | null;
+  listedAt: string | null;
+  y: number; // log10(mcap)
 }
 
 /** The comps: live-token protocols with a market cap and a TVL. */
-export function valueComps(snapshot: Snapshot): ValueComp[] {
-  return snapshot.protocols
-    .filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0)
+export function compsOf(snap: Snap): Comp[] {
+  return snap.protos
+    .filter((p) => p.mcap !== null && p.mcap > 0 && p.tvl > 0)
     .map((p) => ({
       slug: p.slug,
       name: p.name,
       category: p.category,
-      chains: p.chains,
-      tvl_usd: p.tvl_usd,
-      change_7d: p.change_7d,
-      age_days: ageDays(snapshot.as_of, p.listed_at),
-      listed_at: p.listed_at,
-      y: Math.log10(p.mcap_usd!),
+      symbol: p.symbol,
+      tvl: p.tvl,
+      chg7d: p.chg7d,
+      age: ageDays(snap.asOf, p.listedAt),
+      listedAt: p.listedAt,
+      y: Math.log10(p.mcap!),
     }));
 }
 
-/** The candidate OLS value constructions. */
-export type ValueSpec = 'curve' | 'fitted' | 'growth' | 'growthLst' | 'lst' | 'noGrowth';
+/** Dated comps, oldest first by listing date (slug breaks ties). */
+export function datedOf(comps: Comp[]): Comp[] {
+  return comps
+    .filter((c) => c.age !== null)
+    .slice()
+    .sort((a, b) => (a.listedAt! < b.listedAt! ? -1 : a.listedAt! > b.listedAt! ? 1 : a.slug < b.slug ? -1 : 1));
+}
 
-export const VALUE_SPECS: { spec: ValueSpec; label: string }[] = [
+/** Index lists for the dated comps, in chronological order. */
+function datedIdx(comps: Comp[]): number[] {
+  return datedOf(comps).map((c) => comps.indexOf(c));
+}
+
+const growthOf = (c: Comp): number => growth(c.chg7d);
+const lstOf = (c: Comp): number => (c.category === 'Liquid Staking' ? 1 : 0);
+
+/** A placebo growth map: each comp carries the next protocol's growth by slug. */
+export function placeboGrowthMap(comps: Comp[]): Map<string, number> {
+  const bySlug = comps.slice().sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+  const map = new Map<string, number>();
+  bySlug.forEach((c, i) => map.set(c.slug, growth(bySlug[(i + 1) % bySlug.length]!.chg7d)));
+  return map;
+}
+
+// ---- the OLS constructions: one row function per spec, one clamp rule ----
+
+export type OlsSpec = 'curve' | 'fitted' | 'growth' | 'growthLst' | 'lst' | 'noGrowth';
+
+export const OLS_SPECS: { spec: OlsSpec; label: string }[] = [
   { spec: 'curve', label: 'curve only (TVL)' },
   { spec: 'fitted', label: 'fitted (TVL + growth + age + LST)' },
   { spec: 'growth', label: 'TVL + growth' },
@@ -71,151 +89,161 @@ export const VALUE_SPECS: { spec: ValueSpec; label: string }[] = [
   { spec: 'noGrowth', label: 'TVL + age + LST' },
 ];
 
-/** The growth feature a spec sees: the protocol's own, or a placebo's. */
-export type GrowthSource = (c: ValueComp) => number;
+type GrowthFn = (c: Comp) => number;
 
-export function ownGrowth(c: ValueComp): number {
-  return growthFraction(c.change_7d);
-}
-
-/** A placebo growth map: each comp carries the next protocol's growth by slug. */
-export function placeboGrowthMap(comps: ValueComp[]): Map<string, number> {
-  const bySlug = comps.slice().sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
-  const map = new Map<string, number>();
-  bySlug.forEach((c, i) => {
-    const next = bySlug[(i + 1) % bySlug.length]!;
-    map.set(c.slug, growthFraction(next.change_7d));
-  });
-  return map;
-}
-
-function designRow(spec: ValueSpec, c: ValueComp, growthOf: GrowthSource): number[] {
-  const g = growthOf(c);
-  const age = ageOrStandin(c.age_days);
-  const lst = c.category === 'Liquid Staking' ? 1 : 0;
+function olsRow(spec: OlsSpec, c: Comp, g: GrowthFn): number[] {
+  const lt = Math.log10(c.tvl);
+  const gv = g(c);
+  const la = Math.log10(1 + ageOr(c.age));
+  const ls = lstOf(c);
   switch (spec) {
     case 'curve':
-      return [1, Math.log10(c.tvl_usd)];
+      return [1, lt];
     case 'fitted':
-      return [1, Math.log10(c.tvl_usd), g, Math.log10(1 + age), lst];
+      return [1, lt, gv, la, ls];
     case 'growth':
-      return [1, Math.log10(c.tvl_usd), g];
+      return [1, lt, gv];
     case 'growthLst':
-      return [1, Math.log10(c.tvl_usd), g, lst];
+      return [1, lt, gv, ls];
     case 'lst':
-      return [1, Math.log10(c.tvl_usd), lst];
+      return [1, lt, ls];
     case 'noGrowth':
-      return [1, Math.log10(c.tvl_usd), Math.log10(1 + age), lst];
+      return [1, lt, la, ls];
   }
 }
 
-/**
- * Predict log10(market cap). Specs with a growth term clamp that term's
- * contribution to ±0.60 log10 (a factor of 1/4 to 4) so one week of TVL
- * movement can never dominate the value.
- */
-export function predictLog(spec: ValueSpec, beta: number[], c: ValueComp, growthOf: GrowthSource = ownGrowth): number {
-  const x = designRow(spec, c, growthOf);
-  let v = 0;
-  for (let i = 0; i < beta.length; i++) v += beta[i]! * x[i]!;
+/** Predict log10(market cap). Specs with a growth term clamp that term's contribution to ±0.60. */
+function olsPredict(spec: OlsSpec, beta: number[], c: Comp, g: GrowthFn): number {
+  const x = olsRow(spec, c, g);
+  let v = dot(x, beta);
   if (spec === 'fitted' || spec === 'growth' || spec === 'growthLst') {
-    const g = growthOf(c);
-    v = v - beta[2]! * g + clamp(beta[2]! * g, -0.6, 0.6);
+    const contrib = beta[2]! * g(c);
+    v = v - contrib + clamp(contrib, -0.6, 0.6);
   }
   return v;
 }
 
 /** The house formula's log10 implied value (no fitting: the same number in-sample and in CV). */
-export function houseLog(c: ValueComp): number {
-  const growthPct = clamp(c.change_7d ?? 0, -60, 120);
-  const age = ageOrStandin(c.age_days);
-  const maturity = 0.6 + (Math.min(Math.max(age, 0), 1095) / 1095) * 0.4;
-  return Math.log10(Math.max(1, c.tvl_usd * 0.25 * (1 + (growthPct / 100) * 0.5) * maturity));
+export function houseLog(c: Comp): number {
+  const gp = clamp(c.chg7d ?? 0, -60, 120);
+  const maturity = 0.6 + (Math.min(Math.max(ageOr(c.age), 0), 1095) / 1095) * 0.4;
+  return Math.log10(Math.max(1, c.tvl * 0.25 * (1 + (gp / 100) * 0.5) * maturity));
 }
 
-export interface SpecScores {
-  spec: string;
-  label: string;
+// ---- the shared scoring harness: one model, four ways ----
+
+export interface FourWay {
   inSample: number;
   cv: number;
   walkForward: number;
+  loo: number;
+  holdout: number;
+  missLoo: number;
+  missWf: number;
+  holdoutN: number;
+}
+
+export interface ModelResult {
+  spec: string;
+  label: string;
+  scores: FourWay;
+  /** Wins against the incumbent across the four ways (CV, WF, LOO, holdout), each by more than the margin. */
+  winsVsIncumbent: number;
   beta: number[];
 }
 
-const CV_SEEDS = [11, 22, 33, 44, 55];
-const WF_FRACTIONS = [0.4, 0.55, 0.7];
+const MARGIN = 0.01;
 
-function scoreSpec(spec: ValueSpec, comps: ValueComp[], growthOf: GrowthSource): SpecScores {
-  const label = VALUE_SPECS.find((s) => s.spec === spec)!.label;
-  const X = comps.map((c) => designRow(spec, c, growthOf));
-  const y = comps.map((c) => c.y);
-  const beta = olsFit(X, y);
-  const inSample = rmse(comps.map((c) => predictLog(spec, beta, c, growthOf) - c.y));
-  // Repeated 10-fold cross-validation, five seeded shuffles.
-  const cvErrs: number[] = [];
-  for (const seed of CV_SEEDS) {
-    const order = shuffled(comps.map((_, i) => i), rng(seed));
-    for (let fold = 0; fold < 10; fold++) {
-      const test = order.filter((_, j) => j % 10 === fold);
-      const testSet = new Set(test);
-      const train = order.filter((i) => !testSet.has(i));
-      const b = olsFit(
-        train.map((i) => designRow(spec, comps[i]!, growthOf)),
-        train.map((i) => comps[i]!.y),
-      );
-      for (const i of test) cvErrs.push(predictLog(spec, b, comps[i]!, growthOf) - comps[i]!.y);
+/** Median absolute log error as a multiple: exp(median |ln error|). */
+function missMultiple(lnErrs: number[]): number {
+  return Math.exp(median(lnErrs.map((e) => Math.abs(e))));
+}
+
+interface Fitter {
+  fit: (train: number[]) => unknown;
+  err: (model: unknown, i: number) => number;
+}
+
+/** Score one fitter four ways on one comp set. */
+function scoreFour(comps: Comp[], f: Fitter): FourWay {
+  const n = comps.length;
+  const dIdx = datedIdx(comps);
+  const cv = cvSplits(n);
+  const wf = wfSplits(dIdx, WF_FRACS_VALUE);
+  const loo = looSplits(n);
+  const hold = holdoutSplit(
+    Array.from({ length: n }, (_, i) => i),
+    dIdx,
+  );
+  const run = (splits: Split[]): number[] => {
+    const errs: number[] = [];
+    for (const s of splits) {
+      const m = f.fit(s.train);
+      for (const i of s.test) errs.push(f.err(m, i));
     }
-  }
-  // Walk-forward: fit on the older protocols by listing date, test the newer ones.
-  const dated = datedComps(comps);
-  const wfErrs: number[] = [];
-  for (const frac of WF_FRACTIONS) {
-    const cut = Math.floor(dated.length * frac);
-    const train = dated.slice(0, cut);
-    const test = dated.slice(cut);
-    const b = olsFit(
-      train.map((c) => designRow(spec, c, growthOf)),
-      train.map((c) => c.y),
-    );
-    for (const c of test) wfErrs.push(predictLog(spec, b, c, growthOf) - c.y);
-  }
-  return { spec, label, inSample, cv: rmse(cvErrs), walkForward: rmse(wfErrs), beta };
+    return errs;
+  };
+  const full = f.fit(Array.from({ length: n }, (_, i) => i));
+  const inErrs = comps.map((_, i) => f.err(full, i));
+  const cvErrs = run(cv);
+  const wfErrs = run(wf);
+  const looErrs = run(loo);
+  const holdErrs = run([hold]);
+  return {
+    inSample: rmse(inErrs),
+    cv: rmse(cvErrs),
+    walkForward: rmse(wfErrs),
+    loo: rmse(looErrs),
+    holdout: rmse(holdErrs),
+    missLoo: missMultiple(looErrs.map((e) => e * Math.LN10)),
+    missWf: missMultiple(wfErrs.map((e) => e * Math.LN10)),
+    holdoutN: hold.test.length,
+  };
 }
 
-function scoreHouse(comps: ValueComp[]): SpecScores {
-  const inErr = comps.map((c) => houseLog(c) - c.y);
-  const dated = datedComps(comps);
-  const wfErrs: number[] = [];
-  for (const frac of WF_FRACTIONS) {
-    const cut = Math.floor(dated.length * frac);
-    for (const c of dated.slice(cut)) wfErrs.push(houseLog(c) - c.y);
-  }
-  return { spec: 'house', label: 'house formula', inSample: rmse(inErr), cv: rmse(inErr), walkForward: rmse(wfErrs), beta: [] };
+function olsFitter(spec: OlsSpec, comps: Comp[], g: GrowthFn): Fitter {
+  return {
+    fit: (train) => ols(train.map((i) => olsRow(spec, comps[i]!, g)), train.map((i) => comps[i]!.y)),
+    err: (beta, i) => olsPredict(spec, beta as number[], comps[i]!, g) - comps[i]!.y,
+  };
 }
 
-/** Dated comps, oldest first by listing date (slug breaks ties). */
-export function datedComps(comps: ValueComp[]): ValueComp[] {
-  return comps
-    .filter((c) => c.age_days !== null)
-    .slice()
-    .sort((a, b) => (a.listed_at! < b.listed_at! ? -1 : a.listed_at! > b.listed_at! ? 1 : a.slug < b.slug ? -1 : 1));
+function houseFitter(comps: Comp[]): Fitter {
+  return { fit: () => null, err: (_m, i) => houseLog(comps[i]!) - comps[i]!.y };
 }
 
-// ---- the 3-signal ridge: log TVL + growth + log age, L2-shrunk ----
+// ---- B. Huber robust fit (curve-only; delta nested) ----
 
-/** The ridge's three raw features, in order. */
-function ridgeRaw(c: ValueComp, growthOf: GrowthSource): number[] {
-  return [Math.log10(c.tvl_usd), growthOf(c), Math.log10(1 + ageOrStandin(c.age_days))];
+const HUBER_DELTAS = [0.5, 0.75, 1.0, 1.5];
+
+function huberCurveFitter(comps: Comp[]): Fitter {
+  const row = (c: Comp): number[] => [1, Math.log10(c.tvl)];
+  const fitWith = (train: number[], delta: number): number[] => huber(train.map((i) => row(comps[i]!)), train.map((i) => comps[i]!.y), delta).beta;
+  return {
+    fit: (train) => {
+      const delta = pickNested(train, HUBER_DELTAS, fitWith, (beta, i) => dot(row(comps[i]!), beta as number[]) - comps[i]!.y) as number;
+      return { beta: fitWith(train, delta), delta };
+    },
+    err: (m, i) => dot(row(comps[i]!), (m as { beta: number[] }).beta) - comps[i]!.y,
+  };
 }
+
+/** Huber fit on the full comp set (delta nested on the full set, for the shipped coefficients). */
+export function huberFull(comps: Comp[]): { beta: number[]; delta: number } {
+  const row = (c: Comp): number[] => [1, Math.log10(c.tvl)];
+  const all = Array.from({ length: comps.length }, (_, i) => i);
+  const delta = pickNested(
+    all,
+    HUBER_DELTAS,
+    (train, d) => huber(train.map((i) => row(comps[i]!)), train.map((i) => comps[i]!.y), d as number).beta,
+    (beta, i) => dot(row(comps[i]!), beta as number[]) - comps[i]!.y,
+  ) as number;
+  return { beta: huber(all.map((i) => row(comps[i]!)), all.map((i) => comps[i]!.y), delta).beta, delta };
+}
+
+// ---- B (secondary). Huberised 3-signal ridge: log TVL + growth + log age ----
 
 const RIDGE_K_GRID = [0.3, 1, 3, 10, 30, 100, 300, 1000];
-
-interface RidgeFit {
-  means: number[];
-  sds: number[];
-  beta: number[];
-  k: number;
-}
 
 function standardise(rows: number[][]): { means: number[]; sds: number[] } {
   const k = rows[0]!.length;
@@ -227,145 +255,378 @@ function standardise(rows: number[][]): { means: number[]; sds: number[] } {
   return { means, sds };
 }
 
-/** Fit the ridge on a training set with a fixed penalty. Standardisation comes from the training set only. */
-function fitRidgeFixed(train: ValueComp[], k: number, growthOf: GrowthSource): RidgeFit {
-  const raw = train.map((c) => ridgeRaw(c, growthOf));
-  const { means, sds } = standardise(raw);
-  const X = raw.map((r) => [1, ...r.map((v, j) => (v - means[j]!) / sds[j]!)]);
-  const beta = ridgeFit(X, train.map((c) => c.y), k);
-  return { means, sds, beta, k };
+function ridgeRaw(c: Comp, g: GrowthFn): number[] {
+  return [Math.log10(c.tvl), g(c), Math.log10(1 + ageOr(c.age))];
 }
 
-/** Predict with a ridge fit; the growth term's contribution is clamped to ±0.60, as in the OLS specs. */
-function predictRidge(fit: RidgeFit, c: ValueComp, growthOf: GrowthSource): number {
-  const raw = ridgeRaw(c, growthOf);
-  const z = [1, ...raw.map((v, j) => (v - fit.means[j]!) / fit.sds[j]!)];
-  let v = 0;
-  for (let i = 0; i < fit.beta.length; i++) v += fit.beta[i]! * z[i]!;
-  const contrib = fit.beta[2]! * z[2]!;
-  return v - contrib + clamp(contrib, -0.6, 0.6);
-}
-
-/**
- * Choose the ridge penalty by inner 5-fold CV on the training set
- * only (one fixed shuffle, seed 7). Ties go to the larger penalty —
- * more shrinkage, less variance. k is never chosen on a fold it is
- * then scored on.
- */
-function selectRidgeK(train: ValueComp[], growthOf: GrowthSource): number {
-  const order = shuffled(train.map((_, i) => i), rng(7));
-  let bestK = RIDGE_K_GRID[RIDGE_K_GRID.length - 1]!;
-  let bestErr = Infinity;
-  for (const k of RIDGE_K_GRID) {
-    const errs: number[] = [];
-    for (let fold = 0; fold < 5; fold++) {
-      const test = order.filter((_, j) => j % 5 === fold);
-      const testSet = new Set(test);
-      const tr = order.filter((i) => !testSet.has(i)).map((i) => train[i]!);
-      const fit = fitRidgeFixed(tr, k, growthOf);
-      for (const i of test) errs.push(predictRidge(fit, train[i]!, growthOf) - train[i]!.y);
-    }
-    const e = rmse(errs);
-    if (e < bestErr - 1e-9) {
-      bestErr = e;
-      bestK = k;
+/** Weighted ridge: IRLS weights w with an L2 penalty k (intercept unpenalised). */
+function wridge(X: number[][], y: number[], w: number[], k: number): number[] {
+  const n = X[0]!.length;
+  const A = Array.from({ length: n }, () => new Array<number>(n).fill(0));
+  const b = new Array<number>(n).fill(0);
+  for (let i = 0; i < X.length; i++) {
+    for (let a = 0; a < n; a++) {
+      b[a]! += w[i]! * X[i]![a]! * y[i]!;
+      for (let c = 0; c < n; c++) A[a]![c]! += w[i]! * X[i]![a]! * X[i]![c]!;
     }
   }
-  return bestK;
+  for (let a = 1; a < n; a++) A[a]![a]! += k;
+  return solve(A, b);
 }
 
-/** Score the ridge on the same two blind tests as the OLS specs, with nested k at every outer fold. */
-function scoreRidge(comps: ValueComp[], growthOf: GrowthSource, label: string): SpecScores & { holdoutK?: number } {
-  const full = comps.map((c) => ridgeRaw(c, growthOf));
-  const { means, sds } = standardise(full);
-  const X = full.map((r) => [1, ...r.map((v, j) => (v - means[j]!) / sds[j]!)]);
-  const kFull = selectRidgeK(comps, growthOf);
-  const betaFull = ridgeFit(X, comps.map((c) => c.y), kFull);
-  const inSample = rmse(comps.map((c) => predictRidge({ means, sds, beta: betaFull, k: kFull }, c, growthOf) - c.y));
-  const cvErrs: number[] = [];
-  for (const seed of CV_SEEDS) {
-    const order = shuffled(comps.map((_, i) => i), rng(seed));
-    for (let fold = 0; fold < 10; fold++) {
-      const test = order.filter((_, j) => j % 10 === fold);
-      const testSet = new Set(test);
-      const train = order.filter((i) => !testSet.has(i)).map((i) => comps[i]!);
-      const k = selectRidgeK(train, growthOf);
-      const fit = fitRidgeFixed(train, k, growthOf);
-      for (const i of test) cvErrs.push(predictRidge(fit, comps[i]!, growthOf) - comps[i]!.y);
+function huberRidgeFitter(comps: Comp[], g: GrowthFn): Fitter {
+  const delta = 1.0; // fixed: the Huber-curve's own delta range centres here; k is the nested parameter
+  const design = (train: number[]): { means: number[]; sds: number[] } => {
+    const raw = train.map((i) => ridgeRaw(comps[i]!, g));
+    return standardise(raw);
+  };
+  const fitWith = (train: number[], k: number): { means: number[]; sds: number[]; beta: number[] } => {
+    const { means, sds } = design(train);
+    const X = train.map((i) => [1, ...ridgeRaw(comps[i]!, g).map((v, j) => (v - means[j]!) / sds[j]!)]);
+    const y = train.map((i) => comps[i]!.y);
+    let beta = ridge(X, y, k);
+    for (let it = 0; it < 25; it++) {
+      const w = X.map((row, j) => {
+        const r = Math.abs(y[j]! - dot(row, beta));
+        return r <= delta ? 1 : delta / r;
+      });
+      const next = wridge(X, y, w, k);
+      let shift = 0;
+      for (let j = 0; j < beta.length; j++) shift = Math.max(shift, Math.abs(next[j]! - beta[j]!));
+      beta = next;
+      if (shift < 1e-10) break;
     }
-  }
-  const dated = datedComps(comps);
-  const wfErrs: number[] = [];
-  for (const frac of WF_FRACTIONS) {
-    const cut = Math.floor(dated.length * frac);
-    const train = dated.slice(0, cut);
-    const test = dated.slice(cut);
-    const k = selectRidgeK(train, growthOf);
-    const fit = fitRidgeFixed(train, k, growthOf);
-    for (const c of test) wfErrs.push(predictRidge(fit, c, growthOf) - c.y);
-  }
-  return { spec: 'ridge', label, inSample, cv: rmse(cvErrs), walkForward: rmse(wfErrs), beta: betaFull };
+    return { means, sds, beta };
+  };
+  const predict = (m: { means: number[]; sds: number[]; beta: number[] }, c: Comp): number => {
+    const z = [1, ...ridgeRaw(c, g).map((v, j) => (v - m.means[j]!) / m.sds[j]!)];
+    let v = dot(z, m.beta);
+    const contrib = m.beta[2]! * z[2]!;
+    return v - contrib + clamp(contrib, -0.6, 0.6);
+  };
+  return {
+    fit: (train) => {
+      const k = pickNested(train, RIDGE_K_GRID, fitWith, (m, i) => predict(m as { means: number[]; sds: number[]; beta: number[] }, comps[i]!) - comps[i]!.y) as number;
+      return fitWith(train, k);
+    },
+    err: (m, i) => predict(m as { means: number[]; sds: number[]; beta: number[] }, comps[i]!) - comps[i]!.y,
+  };
 }
 
-/** Median absolute log error as a multiple: exp(median |ln error|). */
-function blindMissMultiple(lnErrs: number[]): number {
-  return Math.exp(median(lnErrs.map((e) => Math.abs(e))));
+// ---- C. Category-multiple value model (Abdududu formula, as published) ----
+//
+//   implied = TVL x category-median(mcap/TVL) shrunk toward the global
+//   median with k=3 x (TVL/$100M)^(exponent-1) x bounded momentum 0.8-1.5
+// In log space the exponent term turns the TVL factor into the curve's
+// own slope, so the model is the curve plus a category-level shift plus
+// a bounded momentum tilt. The medians, the global median and the
+// exponent are all computed on the TRAINING comps of the fold — never
+// on the comps being scored.
+
+export interface CatMultModel {
+  slope: number;
+  globalMed: number;
+  catMed: Map<string, number>;
+  catCounts: Map<string, number>;
+  k: number;
+  momentum: boolean;
 }
+
+function catMultFit(train: Comp[], k: number, momentum: boolean): CatMultModel {
+  const slope = ols(train.map((c) => [1, Math.log10(c.tvl)]), train.map((c) => c.y))[1]!;
+  const ratios = train.map((c) => Math.pow(10, c.y) / c.tvl);
+  const globalMed = median(ratios);
+  const byCat = new Map<string, number[]>();
+  for (const c of train) {
+    const key = c.category ?? 'Other';
+    const list = byCat.get(key) ?? [];
+    list.push(Math.pow(10, c.y) / c.tvl);
+    byCat.set(key, list);
+  }
+  const catMed = new Map<string, number>();
+  const catCounts = new Map<string, number>();
+  for (const [key, list] of byCat) {
+    catMed.set(key, median(list));
+    catCounts.set(key, list.length);
+  }
+  return { slope, globalMed, catMed, catCounts, k, momentum };
+}
+
+/** The shrunk category multiple: (n*med_cat + k*med_global)/(n+k), or the global median when the category is unseen in training. */
+function catMultShrunk(m: CatMultModel, c: Comp): number {
+  const key = c.category ?? 'Other';
+  const medCat = m.catMed.get(key);
+  if (medCat === undefined) return m.globalMed;
+  const n = m.catCounts.get(key) ?? 0;
+  return (n * medCat + m.k * m.globalMed) / (n + m.k);
+}
+
+function catMultPredict(m: CatMultModel, c: Comp): number {
+  const mult = catMultShrunk(m, c);
+  const mom = m.momentum ? clamp(1 + growth(c.chg7d), 0.8, 1.5) : 1;
+  return Math.log10(c.tvl) + Math.log10(mult) + (m.slope - 1) * Math.log10(c.tvl / 100_000_000) + Math.log10(mom);
+}
+
+function catMultFitter(comps: Comp[], k: number, momentum: boolean): Fitter {
+  return {
+    fit: (train) => catMultFit(train.map((i) => comps[i]!), k, momentum),
+    err: (m, i) => catMultPredict(m as CatMultModel, comps[i]!) - comps[i]!.y,
+  };
+}
+
+// ---- F. One-per-ticker comp set ----
+
+/** Dedup to one comp per ticker: keep the highest-TVL row per symbol (pre-registered primary rule). Tickers compare case-insensitively — 'BIFI' and 'bifi' are the same ticker string. */
+export function dedupHighTvl(comps: Comp[]): Comp[] {
+  const best = new Map<string, Comp>();
+  for (const c of comps) {
+    if (!c.symbol) continue;
+    const key = c.symbol.toLowerCase();
+    const cur = best.get(key);
+    if (!cur || c.tvl > cur.tvl) best.set(key, c);
+  }
+  const kept = new Set(best.values());
+  return comps.filter((c) => !c.symbol || kept.has(c));
+}
+
+/** Sensitivity rule: keep the earliest-listed row per ticker. */
+export function dedupEarliest(comps: Comp[]): Comp[] {
+  const best = new Map<string, Comp>();
+  for (const c of comps) {
+    if (!c.symbol) continue;
+    const key = c.symbol.toLowerCase();
+    const cur = best.get(key);
+    if (!cur || (c.listedAt ?? '9999') < (cur.listedAt ?? '9999')) best.set(key, c);
+  }
+  const kept = new Set(best.values());
+  return comps.filter((c) => !c.symbol || kept.has(c));
+}
+
+/** A random 92-comp subset (seeded) — the negative control for the dedup test. */
+export function randomSubset(comps: Comp[], n: number, seed: number): Comp[] {
+  return shuffled(comps, rng(seed)).slice(0, n);
+}
+
+// ---- the validation run: every construction, four ways, ship decision ----
 
 export interface CategoryBand {
   category: string;
   n: number;
-  /** 80% half-width in log10 for this category (global fallback when n < 8). */
   halfWidthLog10: number;
-  /** Honest coverage: share of the category's comps whose LOO residual falls inside a band built without them. */
   coverage: number;
-  /** True when the band is the category's own; false when it falls back to the global band. */
   ownBand: boolean;
 }
 
 export interface ValueValidation {
   comps: number;
   datedComps: number;
-  /** The shipped curve: log10(mcap) = intercept + slope * log10(TVL). */
   curveIntercept: number;
   curveSlope: number;
-  /** Held-out table, log10 RMSE, lower is better. */
-  table: SpecScores[];
-  /** The placebo control, fitted spec with another protocol's growth. */
-  placebo: SpecScores;
-  /** The 3-signal ridge and its placebo, both with nested k. */
-  ridge: SpecScores;
-  ridgePlacebo: SpecScores;
-  /** Locked final chronological holdout (newest 20% of dated comps), touched once. */
-  holdout: { n: number; ridgeRmse: number; ridgeMiss: number; curveRmse: number; curveMiss: number; ridgeK: number };
+  /** Every construction tested, with its four-way scores. */
+  table: ModelResult[];
+  /** The placebo controls. */
+  placeboHuber: ModelResult;
+  placeboCatMult: ModelResult;
   /** Blind-miss multiples (median |log error| as x), LOO and walk-forward. */
   blindMiss: { loo: { curve: number; house: number }; walkForward: { curve: number; house: number } };
-  /** LOO residuals of the shipped curve, in log10: the P10 sigma and the conformal band. */
   looRmseLog10: number;
   conformalHalfWidthLog10: number;
   conformalCoverage: number;
-  /** Per-category 80% bands (global fallback where a category has < 8 comps). */
   categoryBands: CategoryBand[];
-  /** Honest overall coverage of the per-category bands (one comp at a time, band built without it). */
   categoryBandCoverage: number;
+  /** The shipped value model: 'curve' unless a challenger passed both rules. */
+  shipped: string;
+  shippedNote: string;
+  /** The shipped model, as data (see ShippedValue). */
+  shippedModel: ShippedValue;
+  /** True when the shipped fit uses the deduped comp set. */
+  shippedDeduped: boolean;
+  /** Bootstrap (200 refits): slope/intercept standard errors. */
+  bootSlopeSe: number;
+  bootInterceptSe: number;
+  /** Dedup detail: comp counts per rule. */
+  dedup: { full: number; highTvl: number; earliest: number };
+  /** Category-multiple detail: global median on the full set. */
+  catMultGlobalMed: number;
 }
 
-/** Run the whole value validation: every spec, the ridge, the placebo, the blind misses, the bands. */
-export function validateValue(snapshot: Snapshot): ValueValidation {
-  const comps = valueComps(snapshot);
-  const table: SpecScores[] = [];
-  for (const s of VALUE_SPECS) table.push(scoreSpec(s.spec, comps, ownGrowth));
-  table.push(scoreHouse(comps));
-  const placeboMap = placeboGrowthMap(comps);
-  const placeboGrowth = (c: ValueComp): number => placeboMap.get(c.slug) ?? 0;
-  const placebo = scoreSpec('fitted', comps, placeboGrowth);
-  placebo.spec = 'placebo';
-  placebo.label = 'placebo (another protocol’s growth)';
-  const ridge = scoreRidge(comps, ownGrowth, 'ridge (log TVL + growth + log age, nested k)');
-  const ridgePlacebo = scoreRidge(comps, placeboGrowth, 'ridge placebo (another protocol’s growth)');
-  ridgePlacebo.spec = 'ridge-placebo';
+/** The shipped value model, as data the board and the dashboard can both read. */
+export type ShippedValue =
+  | { kind: 'curve'; intercept: number; slope: number }
+  | { kind: 'huber'; intercept: number; slope: number; delta: number }
+  | { kind: 'catmult'; slope: number; globalMed: number; cats: [string, number, number][]; k: number; momentum: boolean };
 
-  const curve = table.find((t) => t.spec === 'curve')!;
+/** A row's fitted value (pre-odds) under the shipped model, in dollars. */
+export function predictShipped(m: ShippedValue, tvl: number, chg7d: number | null, category: string | null): number {
+  if (m.kind === 'curve' || m.kind === 'huber') return Math.pow(10, m.intercept + m.slope * Math.log10(Math.max(1, tvl)));
+  const key = category ?? 'Other';
+  const found = m.cats.find(([c]) => c === key);
+  const mult = found ? (found[2] * found[1] + m.k * m.globalMed) / (found[2] + m.k) : m.globalMed;
+  const mom = m.momentum ? clamp(1 + growth(chg7d), 0.8, 1.5) : 1;
+  return Math.pow(10, Math.log10(tvl) + Math.log10(mult) + (m.slope - 1) * Math.log10(tvl / 100_000_000) + Math.log10(mom));
+}
+
+/** Refit the shipped model kind on a (possibly resampled) comp set — the bootstrap's refit step. */
+export function refitShipped(kind: string, sample: Comp[]): ShippedValue {
+  const base = kind.startsWith('dedup') ? dedupHighTvl(sample) : sample;
+  if (kind === 'huber') {
+    const hb = huberFull(base);
+    return { kind: 'huber', intercept: hb.beta[0]!, slope: hb.beta[1]!, delta: hb.delta };
+  }
+  if (kind === 'catmult-mom' || kind === 'catmult') {
+    const cm = catMultFit(base, 3, kind === 'catmult-mom');
+    return {
+      kind: 'catmult',
+      slope: cm.slope,
+      globalMed: cm.globalMed,
+      cats: [...cm.catMed.entries()].map(([cat, med]) => [cat, med, cm.catCounts.get(cat) ?? 0] as [string, number, number]),
+      k: 3,
+      momentum: kind === 'catmult-mom',
+    };
+  }
+  const b = ols(base.map((c) => [1, Math.log10(c.tvl)]), base.map((c) => c.y));
+  return { kind: 'curve', intercept: b[0]!, slope: b[1]! };
+}
+
+function winsVs(scores: FourWay, inc: FourWay): number {
+  let wins = 0;
+  if (inc.cv - scores.cv > MARGIN) wins++;
+  if (inc.walkForward - scores.walkForward > MARGIN) wins++;
+  if (inc.loo - scores.loo > MARGIN) wins++;
+  if (inc.holdout - scores.holdout > MARGIN) wins++;
+  return wins;
+}
+
+function beatsBoth(scores: FourWay, inc: FourWay): boolean {
+  return inc.cv - scores.cv > MARGIN && inc.walkForward - scores.walkForward > MARGIN;
+}
+
+/** Run the whole value validation: every spec, the new challengers, the placebos, the bands. */
+export function validateValue(snap: Snap): ValueValidation {
+  const comps = compsOf(snap);
+  const ownG: GrowthFn = growthOf;
+  const table: ModelResult[] = [];
+  const incumbent = scoreFour(comps, olsFitter('curve', comps, ownG));
+  const incResult: ModelResult = { spec: 'curve', label: 'curve only (TVL)', scores: incumbent, winsVsIncumbent: 0, beta: [] };
+  table.push(incResult);
+  for (const s of OLS_SPECS.filter((x) => x.spec !== 'curve')) {
+    const scores = scoreFour(comps, olsFitter(s.spec, comps, ownG));
+    table.push({ spec: s.spec, label: s.label, scores, winsVsIncumbent: winsVs(scores, incumbent), beta: [] });
+  }
+  const houseScores = scoreFour(comps, houseFitter(comps));
+  table.push({ spec: 'house', label: 'house formula', scores: houseScores, winsVsIncumbent: winsVs(houseScores, incumbent), beta: [] });
+
+  // B. Huber curve-only (delta nested per outer fold).
+  const huberScores = scoreFour(comps, huberCurveFitter(comps));
+  const huberResult: ModelResult = { spec: 'huber', label: 'Huber curve (delta nested)', scores: huberScores, winsVsIncumbent: winsVs(huberScores, incumbent), beta: [] };
+  table.push(huberResult);
+  // B (secondary). Huberised 3-signal ridge.
+  const huberRidgeScores = scoreFour(comps, huberRidgeFitter(comps, ownG));
+  table.push({ spec: 'huber-ridge', label: 'Huber ridge (log TVL + growth + log age, nested k)', scores: huberRidgeScores, winsVsIncumbent: winsVs(huberRidgeScores, incumbent), beta: [] });
+
+  // C. Category-multiple, momentum ON and OFF (k=3 pre-registered), plus the nested-k sensitivity.
+  const cmOn = scoreFour(comps, catMultFitter(comps, 3, true));
+  table.push({ spec: 'catmult-mom', label: 'category multiple k=3 + momentum', scores: cmOn, winsVsIncumbent: winsVs(cmOn, incumbent), beta: [] });
+  const cmOff = scoreFour(comps, catMultFitter(comps, 3, false));
+  table.push({ spec: 'catmult', label: 'category multiple k=3, no momentum', scores: cmOff, winsVsIncumbent: winsVs(cmOff, incumbent), beta: [] });
+  const cmNested = scoreFour(comps, {
+    fit: (train) => {
+      const k = pickNested(
+        train,
+        [1, 3, 5, 10],
+        (tr, kk) => catMultFit(tr.map((i) => comps[i]!), kk as number, true),
+        (m, i) => catMultPredict(m as CatMultModel, comps[i]!) - comps[i]!.y,
+      ) as number;
+      return catMultFit(train.map((i) => comps[i]!), k, true);
+    },
+    err: (m, i) => catMultPredict(m as CatMultModel, comps[i]!) - comps[i]!.y,
+  });
+  table.push({ spec: 'catmult-nested-k', label: 'category multiple, k nested {1,3,5,10} + momentum', scores: cmNested, winsVsIncumbent: winsVs(cmNested, incumbent), beta: [] });
+
+  // Placebos: Huber on permuted market caps; category-multiple on shuffled category labels.
+  const permuted = comps.map((c, i) => ({ ...c, y: comps[(i + 37) % comps.length]!.y }));
+  const placeboHuber = scoreFour(permuted, huberCurveFitter(permuted));
+  const shuffledCats = shuffled(comps.map((c) => c.category), rng(99));
+  const catShuffled = comps.map((c, i) => ({ ...c, category: shuffledCats[i]! }));
+  const placeboCat = scoreFour(catShuffled, catMultFitter(catShuffled, 3, true));
+
+  // F. One-per-ticker: paired scoring on identical folds/test sets.
+  const deduped = dedupHighTvl(comps);
+  const dedupSet = new Set(deduped.map((c) => c.slug));
+  const dedupIdx = comps.map((c, i) => (dedupSet.has(c.slug) ? i : -1)).filter((i) => i >= 0);
+  const dedupFitter: Fitter = {
+    fit: (train) => {
+      const tr = train.filter((i) => dedupSet.has(comps[i]!.slug));
+      return ols(tr.map((i) => [1, Math.log10(comps[i]!.tvl)]), tr.map((i) => comps[i]!.y));
+    },
+    err: (beta, i) => beta[0]! + beta[1]! * Math.log10(comps[i]!.tvl) - comps[i]!.y,
+  };
+  const dedupScores = scoreFour(comps, dedupFitter);
+  const dedupResult: ModelResult = { spec: 'dedup-127', label: 'curve on 127 one-per-ticker comps (highest TVL)', scores: dedupScores, winsVsIncumbent: winsVs(dedupScores, incumbent), beta: [] };
+  table.push(dedupResult);
+  // F sensitivity: earliest-listed rule, same paired folds.
+  const dedupEarly = dedupEarliest(comps);
+  const earlySet = new Set(dedupEarly.map((c) => c.slug));
+  const earlyScores = scoreFour(comps, {
+    fit: (train) => {
+      const tr = train.filter((i) => earlySet.has(comps[i]!.slug));
+      return ols(tr.map((i) => [1, Math.log10(comps[i]!.tvl)]), tr.map((i) => comps[i]!.y));
+    },
+    err: (beta, i) => beta[0]! + beta[1]! * Math.log10(comps[i]!.tvl) - comps[i]!.y,
+  });
+  table.push({ spec: 'dedup-127-earliest', label: 'curve on 127 one-per-ticker comps (earliest listed)', scores: earlyScores, winsVsIncumbent: winsVs(earlyScores, incumbent), beta: [] });
+  // F negative control: a random 127-comp subset must not beat the curve.
+  const random127 = randomSubset(comps, 127, 20261206);
+  const randomSet = new Set(random127.map((c) => c.slug));
+  const randomScores = scoreFour(comps, {
+    fit: (train) => {
+      const tr = train.filter((i) => randomSet.has(comps[i]!.slug));
+      return ols(tr.map((i) => [1, Math.log10(comps[i]!.tvl)]), tr.map((i) => comps[i]!.y));
+    },
+    err: (beta, i) => beta[0]! + beta[1]! * Math.log10(comps[i]!.tvl) - comps[i]!.y,
+  });
+  table.push({ spec: 'dedup-127-random', label: 'curve on a random 127-comp subset (negative control)', scores: randomScores, winsVsIncumbent: winsVs(randomScores, incumbent), beta: [] });
+  void dedupIdx;
+
+  // Ship decision, in the pre-registered test order B -> C -> F.
+  let shipped = 'curve';
+  let shippedNote = 'No challenger beat the curve on both blinds by more than 0.01, so the curve ships unchanged.';
+  let shippedDeduped = false;
+  const challengers = [huberResult, table.find((t) => t.spec === 'catmult-mom')!, table.find((t) => t.spec === 'catmult')!, dedupResult];
+  for (const ch of challengers) {
+    if (beatsBoth(ch.scores, incumbent) && ch.winsVsIncumbent >= 3) {
+      shipped = ch.spec;
+      shippedNote = `${ch.label} beat the curve on both blinds by more than 0.01 and won ${ch.winsVsIncumbent} of 4 ways, so it ships.`;
+      shippedDeduped = ch.spec === 'dedup-127';
+      break;
+    }
+  }
+
+  // The shipped model, as data the board and the dashboard can both
+  // read: a curve (or Huber curve) is two coefficients; a
+  // category-multiple model is its slope, its global median and its
+  // per-category medians with counts.
+  const shipComps = shippedDeduped ? deduped : comps;
+  const curveBeta = ols(comps.map((c) => [1, Math.log10(c.tvl)]), comps.map((c) => c.y));
+  let shippedModel: ShippedValue;
+  if (shipped === 'huber') {
+    const hb = huberFull(shipComps);
+    shippedModel = { kind: 'huber', intercept: hb.beta[0]!, slope: hb.beta[1]!, delta: hb.delta };
+  } else if (shipped === 'catmult-mom' || shipped === 'catmult') {
+    const cm = catMultFit(shipComps, 3, shipped === 'catmult-mom');
+    shippedModel = {
+      kind: 'catmult',
+      slope: cm.slope,
+      globalMed: cm.globalMed,
+      cats: [...cm.catMed.entries()].map(([cat, med]) => [cat, med, cm.catCounts.get(cat) ?? 0] as [string, number, number]),
+      k: 3,
+      momentum: shipped === 'catmult-mom',
+    };
+  } else {
+    const b = ols(shipComps.map((c) => [1, Math.log10(c.tvl)]), shipComps.map((c) => c.y));
+    shippedModel = { kind: 'curve', intercept: b[0]!, slope: b[1]! };
+  }
+
   // Leave-one-out for the shipped curve and the house: refit per comp.
   const looCurveLn: number[] = [];
   const looCurveLog10: number[] = [];
@@ -373,56 +634,30 @@ export function validateValue(snapshot: Snapshot): ValueValidation {
   const looResid: { slug: string; category: string; err: number }[] = [];
   for (let i = 0; i < comps.length; i++) {
     const train = comps.filter((_, j) => j !== i);
-    const b = olsFit(
-      train.map((c) => designRow('curve', c, ownGrowth)),
-      train.map((c) => c.y),
-    );
-    const err = predictLog('curve', b, comps[i]!, ownGrowth) - comps[i]!.y;
+    const b = ols(train.map((c) => [1, Math.log10(c.tvl)]), train.map((c) => c.y));
+    const err = b[0]! + b[1]! * Math.log10(comps[i]!.tvl) - comps[i]!.y;
     looCurveLn.push(err * Math.LN10);
     looCurveLog10.push(err);
     looHouseLn.push((houseLog(comps[i]!) - comps[i]!.y) * Math.LN10);
     looResid.push({ slug: comps[i]!.slug, category: comps[i]!.category ?? 'Other', err });
   }
-  // Walk-forward median |ln error| for the shipped curve and the house.
-  const dated = datedComps(comps);
+  const dIdx = datedIdx(comps);
   const wfCurveLn: number[] = [];
   const wfHouseLn: number[] = [];
-  for (const frac of WF_FRACTIONS) {
-    const cut = Math.floor(dated.length * frac);
-    const train = dated.slice(0, cut);
-    const test = dated.slice(cut);
-    const b = olsFit(
-      train.map((c) => designRow('curve', c, ownGrowth)),
-      train.map((c) => c.y),
-    );
+  for (const frac of WF_FRACS_VALUE) {
+    const cut = Math.floor(dIdx.length * frac);
+    const train = dIdx.slice(0, cut).map((i) => comps[i]!);
+    const test = dIdx.slice(cut).map((i) => comps[i]!);
+    const b = ols(train.map((c) => [1, Math.log10(c.tvl)]), train.map((c) => c.y));
     for (const c of test) {
-      wfCurveLn.push((predictLog('curve', b, c, ownGrowth) - c.y) * Math.LN10);
+      wfCurveLn.push((b[0]! + b[1]! * Math.log10(c.tvl) - c.y) * Math.LN10);
       wfHouseLn.push((houseLog(c) - c.y) * Math.LN10);
     }
   }
-  // Locked final chronological holdout: newest 20% of dated comps, touched once.
-  const holdCut = Math.floor(dated.length * 0.8);
-  const holdoutSet = new Set(dated.slice(holdCut).map((c) => c.slug));
-  const holdTrain = comps.filter((c) => !holdoutSet.has(c.slug));
-  const holdTest = dated.slice(holdCut);
-  const holdK = selectRidgeK(holdTrain, ownGrowth);
-  const holdRidge = fitRidgeFixed(holdTrain, holdK, ownGrowth);
-  const holdCurve = olsFit(
-    holdTrain.map((c) => designRow('curve', c, ownGrowth)),
-    holdTrain.map((c) => c.y),
-  );
-  const holdRidgeErr = holdTest.map((c) => predictRidge(holdRidge, c, ownGrowth) - c.y);
-  const holdCurveErr = holdTest.map((c) => predictLog('curve', holdCurve, c, ownGrowth) - c.y);
   // Conformal 80% band from the LOO residuals, finite-sample corrected.
   const absLoo = looCurveLog10.map((e) => Math.abs(e));
   const halfWidth = quantile(absLoo, Math.ceil(0.8 * (absLoo.length + 1)) / absLoo.length);
   const inBand = absLoo.filter((e) => e <= halfWidth).length;
-  // Per-category bands: a category's own half-width when it has >= 8
-  // comps, the global band otherwise; coverage checked honestly, one
-  // comp at a time against a band built without that comp (seven peers
-  // are enough to price an 80th percentile, so a category of 8 still
-  // gets its own band in the coverage check).
-  const catNames = [...new Set(looResid.map((r) => r.category))].sort();
   const bandFor = (cat: string, excludeSlug: string | null): number => {
     const members = looResid.filter((r) => r.category === cat && r.slug !== excludeSlug);
     if (members.length >= 7) {
@@ -431,6 +666,7 @@ export function validateValue(snapshot: Snapshot): ValueValidation {
     const others = looResid.filter((r) => r.slug !== excludeSlug).map((r) => Math.abs(r.err));
     return quantile(others, Math.ceil(0.8 * (others.length + 1)) / others.length);
   };
+  const catNames = [...new Set(looResid.map((r) => r.category))].sort();
   const categoryBands: CategoryBand[] = catNames.map((cat) => {
     const members = looResid.filter((r) => r.category === cat);
     const own = members.length >= 8;
@@ -443,87 +679,108 @@ export function validateValue(snapshot: Snapshot): ValueValidation {
   });
   let catCovered = 0;
   for (const r of looResid) if (Math.abs(r.err) <= bandFor(r.category, r.slug)) catCovered++;
+
+  // Bootstrap: 200 refits of the curve on resampled comps — slope/intercept standard errors.
+  const bootBetas: number[][] = [];
+  const next = rng(20261126);
+  for (let d = 0; d < 200; d++) {
+    const idx = Array.from({ length: comps.length }, () => Math.floor(next() * comps.length));
+    bootBetas.push(ols(idx.map((i) => [1, Math.log10(comps[i]!.tvl)]), idx.map((i) => comps[i]!.y)));
+  }
+  const bootSlopeSe = Math.sqrt(bootBetas.reduce((s, b) => s + (b[1]! - curveBeta[1]!) ** 2, 0) / bootBetas.length);
+  const bootInterceptSe = Math.sqrt(bootBetas.reduce((s, b) => s + (b[0]! - curveBeta[0]!) ** 2, 0) / bootBetas.length);
+
   return {
     comps: comps.length,
-    datedComps: dated.length,
-    curveIntercept: curve.beta[0]!,
-    curveSlope: curve.beta[1]!,
+    datedComps: datedOf(comps).length,
+    curveIntercept: curveBeta[0]!,
+    curveSlope: curveBeta[1]!,
     table,
-    placebo,
-    ridge,
-    ridgePlacebo,
-    holdout: {
-      n: holdTest.length,
-      ridgeRmse: rmse(holdRidgeErr),
-      ridgeMiss: blindMissMultiple(holdRidgeErr.map((e) => e * Math.LN10)),
-      curveRmse: rmse(holdCurveErr),
-      curveMiss: blindMissMultiple(holdCurveErr.map((e) => e * Math.LN10)),
-      ridgeK: holdK,
-    },
+    placeboHuber: { spec: 'placebo-huber', label: 'Huber on permuted market caps (placebo)', scores: placeboHuber, winsVsIncumbent: winsVs(placeboHuber, incumbent), beta: [] },
+    placeboCatMult: { spec: 'placebo-catmult', label: 'category multiple on shuffled categories (placebo)', scores: placeboCat, winsVsIncumbent: winsVs(placeboCat, incumbent), beta: [] },
     blindMiss: {
-      loo: { curve: blindMissMultiple(looCurveLn), house: blindMissMultiple(looHouseLn) },
-      walkForward: { curve: blindMissMultiple(wfCurveLn), house: blindMissMultiple(wfHouseLn) },
+      loo: { curve: missMultiple(looCurveLn), house: missMultiple(looHouseLn) },
+      walkForward: { curve: missMultiple(wfCurveLn), house: missMultiple(wfHouseLn) },
     },
     looRmseLog10: rmse(looCurveLog10),
     conformalHalfWidthLog10: halfWidth,
     conformalCoverage: inBand / absLoo.length,
     categoryBands,
     categoryBandCoverage: catCovered / looResid.length,
+    shipped,
+    shippedNote,
+    shippedModel,
+    shippedDeduped,
+    bootSlopeSe,
+    bootInterceptSe,
+    dedup: { full: comps.length, highTvl: deduped.length, earliest: dedupEarly.length },
+    catMultGlobalMed: median(comps.map((c) => Math.pow(10, c.y) / c.tvl)),
   };
 }
 
-/** The shipped curve's fitted value for a TVL, in dollars. */
-export function curveValueUsd(intercept: number, slope: number, tvlUsd: number): number {
-  return Math.pow(10, intercept + slope * Math.log10(Math.max(1, tvlUsd)));
-}
-
 /** A row's 80% predictive half-width in log10: its category's band, or the global band. */
-export function bandHalfWidthFor(category: string | null, validation: ValueValidation): number {
-  const found = validation.categoryBands.find((b) => b.category === (category ?? 'Other'));
-  return found ? found.halfWidthLog10 : validation.conformalHalfWidthLog10;
+export function bandHalfWidth(category: string | null, v: ValueValidation): number {
+  const found = v.categoryBands.find((b) => b.category === (category ?? 'Other'));
+  return found ? found.halfWidthLog10 : v.conformalHalfWidthLog10;
 }
 
 /**
- * Bootstrap value bands: refit the curve on 200 seeded resamples of the
- * comps and take each row's p10–p90 fitted value. The p10 is the low end
- * the farm verdict is computed at — parameter uncertainty only, so the
- * wider predictive band is shown beside it in the detail view.
+ * Bootstrap value bands: refit the SHIPPED model kind on 200 seeded
+ * resamples of the comps; each row carries p10–p90 fitted value and
+ * p10–p90 rank (ranks recomputed per refit against the row's fixed
+ * odds — parameter uncertainty only, so the wider predictive band is
+ * shown beside it).
  */
 export function bootstrapBands(
-  comps: ValueComp[],
-  tvls: { slug: string; tvl_usd: number }[],
+  comps: Comp[],
+  rows: { slug: string; tvl: number; chg7d: number | null; category: string | null; odds: number }[],
+  shippedKind: string,
   draws = 200,
   seed = 20261126,
-): Map<string, { p10: number; p90: number }> {
+): Map<string, { p10: number; p90: number; rankP10: number; rankP90: number }> {
   const next = rng(seed);
-  const samples: number[][] = [];
+  const samples: ShippedValue[] = [];
   for (let d = 0; d < draws; d++) {
     const idx = Array.from({ length: comps.length }, () => Math.floor(next() * comps.length));
-    const b = olsFit(
-      idx.map((i) => designRow('curve', comps[i]!, ownGrowth)),
-      idx.map((i) => comps[i]!.y),
-    );
-    samples.push(b);
+    samples.push(refitShipped(shippedKind, idx.map((i) => comps[i]!)));
   }
-  const out = new Map<string, { p10: number; p90: number }>();
-  for (const row of tvls) {
-    const vals = samples.map((b) => curveValueUsd(b[0]!, b[1]!, row.tvl_usd)).sort((a, b2) => a - b2);
-    out.set(row.slug, { p10: vals[Math.floor(0.1 * (vals.length - 1))]!, p90: vals[Math.floor(0.9 * (vals.length - 1))]! });
+  const ranks: number[][] = rows.map(() => []);
+  const vals: number[][] = rows.map(() => []);
+  for (const m of samples) {
+    const scored = rows
+      .map((r, i) => ({ i, v: predictShipped(m, r.tvl, r.chg7d, r.category) * r.odds }))
+      .sort((a, b2) => b2.v - a.v || (rows[a.i]!.slug < rows[b2.i]!.slug ? -1 : 1));
+    scored.forEach((s, rank) => {
+      ranks[s.i]!.push(rank + 1);
+      vals[s.i]!.push(predictShipped(m, rows[s.i]!.tvl, rows[s.i]!.chg7d, rows[s.i]!.category));
+    });
   }
+  const out = new Map<string, { p10: number; p90: number; rankP10: number; rankP90: number }>();
+  rows.forEach((r, i) => {
+    const vs = vals[i]!.slice().sort((a, b) => a - b);
+    const rs = ranks[i]!.slice().sort((a, b) => a - b);
+    out.set(r.slug, {
+      p10: vs[Math.floor(0.1 * (vs.length - 1))]!,
+      p90: vs[Math.floor(0.9 * (vs.length - 1))]!,
+      rankP10: rs[Math.floor(0.1 * (rs.length - 1))]!,
+      rankP90: rs[Math.floor(0.9 * (rs.length - 1))]!,
+    });
+  });
   return out;
 }
 
 /** A protocol-shaped object the dashboard can recompute from (same fields as a comp). */
-export function asValueInput(p: SnapshotProtocol, asOf: string): ValueComp {
+export function asComp(p: Proto, asOf: string): Comp {
   return {
     slug: p.slug,
     name: p.name,
     category: p.category,
-    chains: p.chains,
-    tvl_usd: p.tvl_usd,
-    change_7d: p.change_7d,
-    age_days: ageDays(asOf, p.listed_at),
-    listed_at: p.listed_at,
+    symbol: p.symbol,
+    tvl: p.tvl,
+    chg7d: p.chg7d,
+    age: ageDays(asOf, p.listedAt),
+    listedAt: p.listedAt,
     y: NaN,
   };
 }
+

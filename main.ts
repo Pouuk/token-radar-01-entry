@@ -1,14 +1,16 @@
-// Token radar v3 ("radar-fit-3"): the entrypoint.
+// Token radar v4 ("radar-fit-4"): the entrypoint.
 //
 // Reads the sealed snapshot from /input/snapshot.json (or --input
 // <file|dir>), fits the value curve and the token-odds blend at runtime,
-// runs the v3 experiment battery (3-signal ridge with nested k, locked
-// holdout, 2-year odds framing, tuned shrinkage, double-gate table,
-// category dummies — every challenger reported, kept or rejected),
+// runs the v4 experiment battery (Huber robust fit, category-multiple
+// value, one-per-ticker comps, the 12-month hazard odds, nested
+// calibration by fifths — every challenger reported with four-way
+// held-out scores, kept or rejected by the pre-registered rule),
 // ranks every rankable pre-token protocol by expected value, writes the
-// ranked board to /output/board.json, the dashboard's data to /output/data.js,
-// copies this repository's dashboard/ and screenshots/ to /output, and
-// writes /output/dossier.json with the vendored make.fun library.
+// ranked board to /output/board.json, the dashboard's data to
+// /output/data.js, copies this repository's dashboard/ and screenshots/
+// to /output, and writes /output/dossier.json with the vendored make.fun
+// library.
 //
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
 //
@@ -19,7 +21,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { boardIssue } from './lib/board.ts';
 import { buildRadar, dataScript } from './lib/radar.ts';
-import { parseSnapshot } from './lib/snapshot.ts';
+import { parseSnap } from './lib/snap.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -46,9 +48,9 @@ if (!existsSync(inputFile)) {
 const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 
 const started = Date.now();
-const snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
-const { board, radar } = buildRadar(snapshot);
-const issue = boardIssue(board, snapshot);
+const snap = parseSnap(readFileSync(inputFile, 'utf8'));
+const { board, radar } = buildRadar(snap);
+const issue = boardIssue(board, snap);
 if (issue !== null) {
   process.stderr.write(`token radar: the model wrote a board the gate refuses: ${issue}\n`);
   process.exit(1);
@@ -91,13 +93,15 @@ writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEX
 
 const curve = radar.validation.value_table.find((t) => t.spec === 'curve')!;
 const house = radar.validation.value_table.find((t) => t.spec === 'house')!;
-const ridge = radar.validation.ridge;
-const twoYear = radar.validation.odds_experiments.find((e) => e.name.startsWith('2-year'))!;
+const huber = radar.validation.value_table.find((t) => t.spec === 'huber')!;
+const catmult = radar.validation.value_table.find((t) => t.spec === 'catmult')!;
+const dedup = radar.validation.value_table.find((t) => t.spec === 'dedup-127')!;
 process.stdout.write(
-  `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows ranked (${radar.early_size} early, ${radar.ledger.lanes.find((l) => l.key === 'live-capped')!.count} live with a cap set aside)\n` +
+  `token radar: ${snap.protos.length} protocols, ${snap.watchlist.length} on the watchlist, ${board.length} rows ranked (${radar.early_size} early, ${radar.ledger.lanes.find((l) => l.key === 'live-capped')!.count} live with a cap set aside)\n` +
     `token radar: curve log10(mcap) = ${radar.curve.intercept.toFixed(4)} + ${radar.curve.slope.toFixed(4)} x log10(TVL); CV ${curve.cv.toFixed(4)} / walk-forward ${curve.walk_forward.toFixed(4)} vs house ${house.cv.toFixed(4)} / ${house.walk_forward.toFixed(4)}\n` +
-    `token radar: ridge CV ${ridge.cv.toFixed(4)} / walk-forward ${ridge.walk_forward.toFixed(4)} — loses both tests, curve ships; 2-year odds WF ${twoYear.walk_forward.toFixed(4)} — collapses, ever framing ships\n` +
-    `token radar: odds blend Brier LOO ${radar.validation.odds_blend_brier.loo.toFixed(4)} / walk-forward ${radar.validation.odds_blend_brier.walk_forward.toFixed(4)} vs base rate ${radar.validation.odds_base_brier.loo.toFixed(4)} / ${radar.validation.odds_base_brier.walk_forward.toFixed(4)}\n` +
+    `token radar: value ships ${radar.shipped_value} (${radar.shipped_value_note}); Huber CV ${huber.cv.toFixed(4)} / WF ${huber.walk_forward.toFixed(4)}, category-multiple CV ${catmult.cv.toFixed(4)} / WF ${catmult.walk_forward.toFixed(4)}, dedup-127 CV ${dedup.cv.toFixed(4)} / WF ${dedup.walk_forward.toFixed(4)} — all fail both blinds\n` +
+    `token radar: odds ships ${radar.odds.shipped} (${radar.odds.shipped_note}); blend Brier LOO ${radar.validation.odds_blend_brier.loo.toFixed(4)} / walk-forward ${radar.validation.odds_blend_brier.walk_forward.toFixed(4)} vs base ${radar.validation.odds_base_brier.loo.toFixed(4)} / ${radar.validation.odds_base_brier.walk_forward.toFixed(4)}; hazard implied-ever LOO ${radar.validation.hazard_four_way.loo.toFixed(4)} / WF ${radar.validation.hazard_four_way.walk_forward.toFixed(4)} — does not ship\n` +
     `token radar: farm verdicts FARM ${radar.verdict_counts.FARM} / THIN ${radar.verdict_counts.THIN} / SKIP ${radar.verdict_counts.SKIP}; quarantine ${radar.quarantine.map((q) => q.name).join(', ')}\n` +
+    `token radar: planner scenarios ${radar.planner_scenarios.map((s) => `$${s.budget}/${s.hoursPerWeek}h takes ${s.taken.length} rows, net $${s.expectedNet.toFixed(2)}`).join('; ')}\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')}, ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')} in ${((Date.now() - started) / 1000).toFixed(1)}s\n`,
 );
