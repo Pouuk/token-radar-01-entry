@@ -1,4 +1,5 @@
-// Radar v4 — the held-out machinery, shared by the value and odds tests.
+// Token radar v5 ("Steady Compass") — the held-out machinery, shared by
+// the value and odds tests.
 //
 // One place defines what "held out" means, so every model is scored on
 // the same folds and no test can quietly pick friendlier ones:
@@ -11,7 +12,7 @@
 // only) lives here too, so no outer score ever sees the parameter it
 // reports.
 
-import { median, rmse, rng, shuffled } from './num.ts';
+import { median, rmse, rng, shuffled } from './tool.ts';
 
 export interface Split {
   train: number[];
@@ -48,11 +49,7 @@ export function innerSplits(train: number[], folds = 5): Split[] {
   return out;
 }
 
-/**
- * Walk-forward splits: `dated` is the row indices in chronological
- * order (oldest first); each fraction cuts the list there, trains on
- * the older part, tests the newer part.
- */
+/** Walk-forward splits: `dated` is the row indices in chronological order (oldest first). */
 export function wfSplits(dated: number[], fracs: number[]): Split[] {
   return fracs.map((frac) => {
     const cut = Math.floor(dated.length * frac);

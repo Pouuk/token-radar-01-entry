@@ -9,6 +9,12 @@
 // the board rows, the movers matching the rows, and every row carrying
 // its 12-month hazard and its bootstrap rank range.
 //
+// v5 adds: the miss audit recomputed from the curve and the comps, the
+// category lines recomputed from the board rows and the comps, the
+// verdict gates recomputed from each row's own numbers, and the
+// sensitivity panel's inputs (the bootstrap standard errors) bracketing
+// the point estimate.
+//
 //   node check-gate.ts --input <snapshot.json> --output ./out
 //
 // Exit 0 when every check passes; exit 1 otherwise, naming the failure.
@@ -59,6 +65,8 @@ const rows = board.rows as unknown as {
   name: string;
   rank: number;
   implied_value_usd: number;
+  fitted_value_usd: number;
+  p10_expected_usd: number;
   farm_steps: string[];
   tvl_usd: number;
   change_7d: number | null;
@@ -74,6 +82,7 @@ const rows = board.rows as unknown as {
   band_lo_usd: number;
   band_hi_usd: number;
   capital_usd: number;
+  gas_total_usd: number;
   time_hours: number;
   weeks: number;
   net_usd: number;
@@ -239,17 +248,21 @@ const radar = JSON.parse(dataText.slice(dataText.indexOf('=') + 1).replace(/;\s*
 // ---- v4: the four-way bar is present for every tested model ----
 {
   const vt = (radar.validation?.value_table ?? []) as { spec: string; cv: number; walk_forward: number; loo: number; holdout: number }[];
-  const need = ['curve', 'house', 'huber', 'huber-ridge', 'catmult', 'catmult-mom', 'dedup-127'];
+  const need = ['curve', 'house', 'huber', 'huber-ridge', 'catmult', 'catmult-mom', 'dedup-127', 'v1-cat-slopes', 'v2-quadratic', 'v3-piecewise', 'v4-l1', 'v5-winsorized', 'v6a-growth-g2', 'v6b-growth-xtvl', 'v7-recency', 'v8-ensemble'];
   const missing = need.filter((s) => !vt.some((t) => t.spec === s));
   const incomplete = vt.filter((t) => !([t.cv, t.walk_forward, t.loo, t.holdout].every((x) => typeof x === 'number' && Number.isFinite(x))));
   const hb = radar.validation?.hazard_four_way as { loo: number; walk_forward: number; cv: number; holdout: number } | undefined;
   const hzOk = hb && [hb.loo, hb.walk_forward, hb.cv, hb.holdout].every((x) => typeof x === 'number' && Number.isFinite(x));
   const blend = radar.validation?.odds_blend_brier as { loo: number; walk_forward: number; cv: number; holdout: number } | undefined;
   const blendOk = blend && [blend.loo, blend.walk_forward, blend.cv, blend.holdout].every((x) => typeof x === 'number' && Number.isFinite(x));
+  const oc = (radar.validation?.odds_challengers ?? []) as { spec: string; loo: number; walk_forward: number; cv: number; holdout: number }[];
+  const ocNeed = ['o1-hazard-feature', 'o2-chains-age', 'o3-age-growth'];
+  const ocMissing = ocNeed.filter((s) => !oc.some((t) => t.spec === s));
+  const ocIncomplete = oc.filter((t) => !([t.loo, t.walk_forward, t.cv, t.holdout].every((x) => typeof x === 'number' && Number.isFinite(x))));
   check(
     'four_way_bar_present',
-    missing.length === 0 && incomplete.length === 0 && !!hzOk && !!blendOk,
-    missing.length > 0 ? `missing models ${missing.join(', ')}` : incomplete.length > 0 ? `incomplete four-way scores on ${incomplete.map((t) => t.spec).join(', ')}` : !hzOk ? 'hazard four-way missing' : !blendOk ? 'blend four-way missing' : `${vt.length} value models x 4 ways + hazard + blend, all four ways scored`,
+    missing.length === 0 && incomplete.length === 0 && !!hzOk && !!blendOk && ocMissing.length === 0 && ocIncomplete.length === 0,
+    missing.length > 0 ? `missing models ${missing.join(', ')}` : incomplete.length > 0 ? `incomplete four-way scores on ${incomplete.map((t) => t.spec).join(', ')}` : !hzOk ? 'hazard four-way missing' : !blendOk ? 'blend four-way missing' : ocMissing.length > 0 ? `missing odds challengers ${ocMissing.join(', ')}` : ocIncomplete.length > 0 ? `incomplete odds challenger scores on ${ocIncomplete.map((t) => t.spec).join(', ')}` : `${vt.length} value models x 4 ways + hazard + blend + ${oc.length} odds challengers, all four ways scored`,
   );
 }
 
@@ -303,8 +316,8 @@ const radar = JSON.parse(dataText.slice(dataText.indexOf('=') + 1).replace(/;\s*
 
 // ---- determinism: two fresh runs, byte-identical ----
 {
-  const tmpA = '/tmp/v4-gate-a';
-  const tmpB = '/tmp/v4-gate-b';
+  const tmpA = '/tmp/v5-gate-a';
+  const tmpB = '/tmp/v5-gate-b';
   for (const d of [tmpA, tmpB]) { rmSync(d, { recursive: true, force: true }); mkdirSync(d, { recursive: true }); }
   const t0 = Date.now();
   execFileSync(process.execPath, ['main.ts', '--input', inputFile, '--output', tmpA], { cwd: here, stdio: 'pipe', env: { ...process.env, MAKEFUN_OUTPUT_DIR: tmpA } });
@@ -419,6 +432,113 @@ const radar = JSON.parse(dataText.slice(dataText.indexOf('=') + 1).replace(/;\s*
     if (hRel > 0.001) mismatches++;
   }
   check('page_arithmetic_matches_board', mismatches === 0, `${mismatches} mismatches across ${rows.length} rows; worst relative error ${(worst * 100).toFixed(4)}% (${worstSlug})`);
+}
+
+// ---- v5: the miss audit recomputed from the curve and the comps ----
+// The audit lists leave-one-out residuals: each row's fitted value comes
+// from the curve refitted WITHOUT that comp, so the gate refits it the
+// same way (OLS on the other 127 comps, matched by TVL + mcap).
+{
+  const miss = (radar.validation?.miss_audit ?? []) as { slug: string; name: string; category: string; tvl: number; mcap: number; fitted: number; err_log10: number; miss_x: number }[];
+  const comps = (radar.curve_comps ?? []) as [number, number, string][];
+  let bad = '';
+  if (miss.length !== 10) bad = `${miss.length} miss rows, expected 10`;
+  if (!bad) {
+    let prev = Infinity;
+    for (const m of miss) {
+      const rest = comps.filter((c) => !(c[0] === m.tvl && c[1] === m.mcap));
+      if (rest.length !== comps.length - 1) { bad = `${m.slug}: comp not found in curve_comps`; break; }
+      const xs = rest.map((c) => Math.log10(c[0]));
+      const ys = rest.map((c) => Math.log10(c[1]));
+      const mx = xs.reduce((s, x) => s + x, 0) / xs.length;
+      const my = ys.reduce((s, y) => s + y, 0) / ys.length;
+      let num = 0;
+      let den = 0;
+      for (let j = 0; j < xs.length; j++) { num += (xs[j]! - mx) * (ys[j]! - my); den += (xs[j]! - mx) ** 2; }
+      const slope = num / den;
+      const intercept = my - slope * mx;
+      const fitted = Math.pow(10, intercept + slope * Math.log10(Math.max(1, m.tvl)));
+      const err = Math.log10(fitted) - Math.log10(m.mcap);
+      const missX = Math.exp(Math.abs(err * Math.LN10));
+      if (Math.abs(fitted - m.fitted) / Math.max(1, m.fitted) > 0.001) { bad = `${m.slug} fitted ${m.fitted} vs recomputed ${fitted.toFixed(0)}`; break; }
+      if (Math.abs(err - m.err_log10) > 0.001) { bad = `${m.slug} err ${m.err_log10} vs recomputed ${err.toFixed(4)}`; break; }
+      if (Math.abs(missX - m.miss_x) / Math.max(1, m.miss_x) > 0.001) { bad = `${m.slug} miss x${m.miss_x} vs recomputed x${missX.toFixed(2)}`; break; }
+      if (Math.abs(err) > prev + 1e-9) { bad = `miss audit not sorted worst-first at ${m.slug}`; break; }
+      prev = Math.abs(err);
+    }
+  }
+  check('miss_audit_matches_curve', bad === '', bad === '' ? `10 worst comps (LOO), worst ${miss[0]!.name} x${miss[0]!.miss_x.toFixed(2)}, tenth x${miss[9]!.miss_x.toFixed(2)}` : bad);
+}
+
+// ---- v5: the category lines recomputed from the board rows and the comps ----
+{
+  const lines = (radar.validation?.category_lines ?? []) as { category: string; n_comps: number; n_board: number; slope: number | null; intercept: number | null; median_multiple: number; median_fitted: number; median_expected: number }[];
+  const comps = (radar.curve_comps ?? []) as [number, number, string][];
+  let bad = '';
+  const medianOf = (v: number[]): number => {
+    const s = v.slice().sort((a, b) => a - b);
+    const m = s.length >> 1;
+    return s.length % 2 === 1 ? s[m]! : (s[m - 1]! + s[m]!) / 2;
+  };
+  for (const line of lines) {
+    const rs = rows.filter((r) => (r.category ?? 'Other') === line.category);
+    if (rs.length !== line.n_board) { bad = `${line.category}: n_board ${line.n_board} vs ${rs.length} rows`; break; }
+    if (rs.length > 0) {
+      const medExp = medianOf(rs.map((r) => r.implied_value_usd));
+      if (Math.abs(medExp - line.median_expected) / Math.max(1, medExp) > 0.001) { bad = `${line.category}: median expected ${line.median_expected} vs recomputed ${medExp.toFixed(0)}`; break; }
+    }
+    const members = comps.filter((c) => c[2] === line.category);
+    if (members.length !== line.n_comps) { bad = `${line.category}: n_comps ${line.n_comps} vs ${members.length} comps`; break; }
+    if (members.length >= 3) {
+      const xs = members.map((c) => Math.log10(c[0]));
+      const ys = members.map((c) => Math.log10(c[1]));
+      const mx = xs.reduce((s, x) => s + x, 0) / xs.length;
+      const my = ys.reduce((s, y) => s + y, 0) / ys.length;
+      let num = 0;
+      let den = 0;
+      for (let j = 0; j < xs.length; j++) { num += (xs[j]! - mx) * (ys[j]! - my); den += (xs[j]! - mx) ** 2; }
+      const slope = den > 1e-9 ? num / den : null;
+      if (slope === null || line.slope === null || Math.abs(slope - line.slope) > 0.001) { bad = `${line.category}: slope ${line.slope} vs recomputed ${slope === null ? 'null' : slope.toFixed(4)}`; break; }
+    } else if (line.slope !== null) {
+      bad = `${line.category}: slope ${line.slope} with only ${members.length} comps`;
+      break;
+    }
+  }
+  check('category_lines_match_board', bad === '', bad === '' ? `${lines.length} category lines, board counts and fitted slopes recomputed` : bad);
+}
+
+// ---- v5: the verdict gates recomputed from each row's own numbers ----
+{
+  let bad = '';
+  for (const r of rows) {
+    const verdict = r.gas_total_usd > r.capital_usd || r.p10_expected_usd < 1_000_000
+      ? 'SKIP'
+      : r.gas_total_usd > r.capital_usd / 2 || r.p10_expected_usd < 10_000_000 || r.net_usd < 0
+        ? 'THIN'
+        : 'FARM';
+    if (verdict !== r.verdict) { bad = `${r.slug}: verdict ${r.verdict} vs recomputed ${verdict} (gas $${r.gas_total_usd} vs capital $${r.capital_usd}, P10 $${r.p10_expected_usd}, net $${r.net_usd})`; break; }
+  }
+  check('verdict_gates_match_board', bad === '', bad === '' ? `all ${rows.length} verdicts recompute from gas / capital / P10 / net` : bad);
+}
+
+// ---- v5: the sensitivity panel's inputs bracket the point estimate ----
+{
+  const curve = radar.curve as { intercept: number; slope: number };
+  const seSlope = radar.boot_slope_se as number;
+  const seInt = radar.boot_intercept_se as number;
+  let bad = '';
+  if (!(typeof seSlope === 'number' && Number.isFinite(seSlope) && seSlope > 0)) bad = `slope SE ${seSlope}`;
+  if (!bad && !(typeof seInt === 'number' && Number.isFinite(seInt) && seInt > 0)) bad = `intercept SE ${seInt}`;
+  if (!bad) {
+    const top = rows[0]!;
+    const x = Math.log10(Math.max(1, top.tvl_usd));
+    const lo = Math.pow(10, (curve.intercept - seInt) + (curve.slope - seSlope) * x) * top.odds;
+    const hi = Math.pow(10, (curve.intercept + seInt) + (curve.slope + seSlope) * x) * top.odds;
+    if (!(lo > 0 && hi > lo && lo <= top.implied_value_usd && hi >= top.implied_value_usd)) {
+      bad = `sensitivity range $${lo.toFixed(0)}–$${hi.toFixed(0)} does not bracket rank 1's $${top.implied_value_usd}`;
+    }
+  }
+  check('sensitivity_inputs_bracket_estimate', bad === '', bad === '' ? `slope SE ${seSlope.toFixed(4)}, intercept SE ${seInt.toFixed(4)}; rank 1's sensitivity range brackets its expected value` : bad);
 }
 
 const failed = checks.filter((c) => !c.pass);

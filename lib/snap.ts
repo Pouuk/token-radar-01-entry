@@ -1,4 +1,4 @@
-// Radar v4 — the snapshot and the ranking rule.
+// Token radar v5 ("Steady Compass") — the snapshot and the ranking rule.
 //
 // The sealed input carries ten fields per protocol. The ranking rule is
 // the house watchlist's own, written here as a list of named rules so
@@ -9,7 +9,7 @@
 // by name, or an exchange product. The rule runs in a fixed order, so
 // each excluded protocol names exactly one rule.
 
-import { clamp } from './num.ts';
+import { clamp } from './tool.ts';
 
 export interface Proto {
   slug: string;
@@ -63,48 +63,17 @@ export function isPreToken(p: Proto): boolean {
   return p.mcap === null && p.gecko === null && p.symbol === null;
 }
 
-/** One exclusion rule: a name for the audit and a test. */
-interface Rule {
-  key: string;
-  why: (p: Proto) => string | null;
-}
-
 const VERSIONED = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
 const BAD_CATS = new Set(['Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC', 'CEX']);
 const WRAPPED = /\b(wrapped|staked|staking)\b/i;
 const EXCHANGE = /^(Binance|Coinbase|Bybit|Kraken|Bitget|OKX|Bitfinex|Gemini)\b/;
 
-const RULES: Rule[] = [
-  {
-    key: 'category',
-    why: (p) =>
-      BAD_CATS.has(p.category ?? '')
-        ? `category ${p.category} — a wrapped, staked or bridged product, not a protocol awaiting its own token`
-        : null,
-  },
-  {
-    key: 'versioned',
-    why: (p) => (VERSIONED.test(p.name) ? 'versioned name — a versioned pool of another protocol' : null),
-  },
-  {
-    key: 'wrapped-word',
-    why: (p) =>
-      WRAPPED.test(p.name)
-        ? 'wrapped / staked word in the name — a wrapped or staked form of a token that already trades'
-        : null,
-  },
-  {
-    key: 'exchange',
-    why: (p) => (EXCHANGE.test(p.name) ? 'exchange-prefixed name — an exchange product, not an independent protocol' : null),
-  },
-];
-
-/** Why a pre-token protocol is set aside, or null when the board may rank it. */
+/** The house exclusion rules, in fixed order; the first match names the reason. */
 export function excludeReason(p: Proto): string | null {
-  for (const r of RULES) {
-    const why = r.why(p);
-    if (why !== null) return why;
-  }
+  if (BAD_CATS.has(p.category ?? '')) return `category ${p.category} — a wrapped, staked or bridged product, not a protocol awaiting its own token`;
+  if (VERSIONED.test(p.name)) return 'versioned name — a versioned pool of another protocol';
+  if (WRAPPED.test(p.name)) return 'wrapped / staked word in the name — a wrapped or staked form of a token that already trades';
+  if (EXCHANGE.test(p.name)) return 'exchange-prefixed name — an exchange product, not an independent protocol';
   return null;
 }
 

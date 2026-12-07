@@ -1,4 +1,4 @@
-// Radar v4 — the board: score every rankable protocol, rank by expected value.
+// Token radar v5 ("Steady Compass") — the board: score every rankable protocol, rank by expected value.
 //
 //   fitted value  = the shipped value model on the protocol's TVL
 //                   (the size curve — no challenger beat it)

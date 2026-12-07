@@ -1,16 +1,17 @@
-// Token radar v4 ("radar-fit-4"): the entrypoint.
+// Token radar v5 ("Steady Compass"): the entrypoint.
 //
 // Reads the sealed snapshot from /input/snapshot.json (or --input
 // <file|dir>), fits the value curve and the token-odds blend at runtime,
-// runs the v4 experiment battery (Huber robust fit, category-multiple
-// value, one-per-ticker comps, the 12-month hazard odds, nested
-// calibration by fifths — every challenger reported with four-way
-// held-out scores, kept or rejected by the pre-registered rule),
-// ranks every rankable pre-token protocol by expected value, writes the
-// ranked board to /output/board.json, the dashboard's data to
-// /output/data.js, copies this repository's dashboard/ and screenshots/
-// to /output, and writes /output/dossier.json with the vendored make.fun
-// library.
+// runs the v5 experiment battery (category slopes, quadratic and
+// piecewise curves, median and winsorized fits, growth interactions,
+// recency weighting, curve + category-multiple ensemble, the hazard as
+// a fifth logistic feature, chains x age, age x growth-sign table —
+// every challenger reported with four-way held-out scores, kept or
+// rejected by the pre-registered rule), ranks every rankable pre-token
+// protocol by expected value, writes the ranked board to
+// /output/board.json, the dashboard's data to /output/data.js, copies
+// this repository's dashboard/ and screenshots/ to /output, and writes
+// /output/dossier.json with the vendored make.fun library.
 //
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
 //
@@ -93,14 +94,13 @@ writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEX
 
 const curve = radar.validation.value_table.find((t) => t.spec === 'curve')!;
 const house = radar.validation.value_table.find((t) => t.spec === 'house')!;
-const huber = radar.validation.value_table.find((t) => t.spec === 'huber')!;
-const catmult = radar.validation.value_table.find((t) => t.spec === 'catmult')!;
-const dedup = radar.validation.value_table.find((t) => t.spec === 'dedup-127')!;
+const l1 = radar.validation.value_table.find((t) => t.spec === 'v4-l1')!;
+const o1 = radar.validation.odds_challengers.find((t) => t.spec === 'o1-hazard-feature')!;
 process.stdout.write(
   `token radar: ${snap.protos.length} protocols, ${snap.watchlist.length} on the watchlist, ${board.length} rows ranked (${radar.early_size} early, ${radar.ledger.lanes.find((l) => l.key === 'live-capped')!.count} live with a cap set aside)\n` +
     `token radar: curve log10(mcap) = ${radar.curve.intercept.toFixed(4)} + ${radar.curve.slope.toFixed(4)} x log10(TVL); CV ${curve.cv.toFixed(4)} / walk-forward ${curve.walk_forward.toFixed(4)} vs house ${house.cv.toFixed(4)} / ${house.walk_forward.toFixed(4)}\n` +
-    `token radar: value ships ${radar.shipped_value} (${radar.shipped_value_note}); Huber CV ${huber.cv.toFixed(4)} / WF ${huber.walk_forward.toFixed(4)}, category-multiple CV ${catmult.cv.toFixed(4)} / WF ${catmult.walk_forward.toFixed(4)}, dedup-127 CV ${dedup.cv.toFixed(4)} / WF ${dedup.walk_forward.toFixed(4)} — all fail both blinds\n` +
-    `token radar: odds ships ${radar.odds.shipped} (${radar.odds.shipped_note}); blend Brier LOO ${radar.validation.odds_blend_brier.loo.toFixed(4)} / walk-forward ${radar.validation.odds_blend_brier.walk_forward.toFixed(4)} vs base ${radar.validation.odds_base_brier.loo.toFixed(4)} / ${radar.validation.odds_base_brier.walk_forward.toFixed(4)}; hazard implied-ever LOO ${radar.validation.hazard_four_way.loo.toFixed(4)} / WF ${radar.validation.hazard_four_way.walk_forward.toFixed(4)} — does not ship\n` +
+    `token radar: value ships ${radar.shipped_value} (${radar.shipped_value_note}); closest challenger L1 median CV ${l1.cv.toFixed(4)} / WF ${l1.walk_forward.toFixed(4)} — wins all four ways but none by >0.01, and loses the median miss\n` +
+    `token radar: odds ships ${radar.odds.shipped} (${radar.odds.shipped_note}); blend Brier LOO ${radar.validation.odds_blend_brier.loo.toFixed(4)} / walk-forward ${radar.validation.odds_blend_brier.walk_forward.toFixed(4)} vs base ${radar.validation.odds_base_brier.loo.toFixed(4)} / ${radar.validation.odds_base_brier.walk_forward.toFixed(4)}; closest challenger O1 hazard-feature LOO ${o1.loo.toFixed(4)} / WF ${o1.walk_forward.toFixed(4)} — does not ship\n` +
     `token radar: farm verdicts FARM ${radar.verdict_counts.FARM} / THIN ${radar.verdict_counts.THIN} / SKIP ${radar.verdict_counts.SKIP}; quarantine ${radar.quarantine.map((q) => q.name).join(', ')}\n` +
     `token radar: planner scenarios ${radar.planner_scenarios.map((s) => `$${s.budget}/${s.hoursPerWeek}h takes ${s.taken.length} rows, net $${s.expectedNet.toFixed(2)}`).join('; ')}\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')}, ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')} in ${((Date.now() - started) / 1000).toFixed(1)}s\n`,

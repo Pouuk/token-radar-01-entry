@@ -1,99 +1,79 @@
-# v4 model tests — PRE-REGISTRATION (written 6 Dec 2026, before any v4 test run)
+# Token Radar v5 — PRE-REG (written before any challenger result was seen)
 
-Every rule below was fixed before the first v4 number was computed. A test
-that changes its rule after seeing its result is not a test.
+**Date:** 7 Dec 2026. Every challenger below is tested under §2.0 of research.md.
+Nothing ships unless it beats the incumbent on BOTH blinds by more than the margin.
+A challenger that wins one blind only is a loss. A failed test is reported in
+NOTES.md with its numbers — it is not re-run with a changed design.
 
-## Folds (identical to v2/v3, so numbers compare)
-- Value: repeated 10-fold CV x5, seeds 11/22/33/44/55; walk-forward at
-  40/55/70% of the 95 dated comps (oldest first by listing date).
-- Odds: leave-one-out; walk-forward at 30/40/50/60/70% of the 383 dated
-  protocols (oldest first, i.e. age descending), median of the 5 folds.
-- Locked holdout: newest 20% by listing date, touched once at the end.
-  Value n=19 (of 95 dated comps); odds n=77 (of 383 pool rows).
-- Standardisation inside each fold (training fold only). Nested selection
-  inside training folds only (inner 5-fold CV, seed 7).
+## 0. Pools (asserted by the harness before any fit)
 
-## Ship rule (both must hold)
-1. The challenger beats the incumbent on BOTH blinds by more than the
-   noise margin: >0.01 log10 RMSE (value) or >0.01 Brier (odds).
-2. Four-way bar: the challenger wins >=3 of 4 ways (CV, walk-forward,
-   LOO, locked holdout) by more than the margin.
-A one-blind win is a loss. A failed test is reported, not hidden.
+- Value comps: `mcap_usd > 0` → n=128. Dated comps: comps with `listed_at` → n=95.
+- Odds pool: `listed_at` non-null AND passes the house exclusion rules
+  (category / versioned name / wrapped word / exchange prefix) → n=383,
+  of which 192 tokened (gecko_id or symbol non-null) and 191 pre-token.
+- Age: whole days from `listed_at` to `as_of` 2026-11-14; unknown age → 365 stand-in.
+- Growth: change_7d clamped to [-60, +120] as a fraction (0 when null).
 
-## A. Hazard / conditional launch odds (12-month window, PRE-REGISTERED)
-- Hazard: piecewise-constant per age bucket (5 buckets, same edges as the
-  odds table), fit by maximum likelihood on the interval-censored
-  likelihood: a tokened protocol launched somewhere in (0, age]; a
-  tokenless one is right-censored at its age. No launch dates exist in
-  the snapshot (only listing dates), so no launch date is invented.
-- Primary: bucket-only hazard. Secondary: bucket x category hazard,
-  shrunk toward the bucket hazard with pseudo-count 5.
-- Board quantity if it shipped: h12(a) = 1 - S(a+365)/S(a), the chance of
-  launching in the next 12 months given tokenless at age a.
-- Scored quantity: the hazard's implied ever-rate 1 - S(a), scored on
-  held-out ever labels (LOO + WF) against the blend. The hazard and the
-  blend are scored on the SAME pool and target, or not at all.
-- Placebo: shuffled ages must fail both blinds.
-- Ship rule: implied-ever Brier beats the blend on LOO and WF by >0.01.
-- Also reported: the hazard shape h12 by bucket — does it fall with age?
+## 1. Folds (identical for every model)
 
-## B. Huber robust value fit
-- Curve-only features (log TVL + intercept), Huber loss, IRLS.
-- Delta grid {0.5, 0.75, 1.0, 1.5} log10 units, chosen by inner 5-fold CV.
-- Placebo: permuted market caps (y shuffled) must fail both blinds.
-- Ship rule: beats the curve on CV and WF by >0.01 log10 RMSE.
-- Secondary (reported, same rule): Huberised 3-signal ridge.
+- Repeated 10-fold CV ×5, seeds 11/22/33/44/55 (mulberry32 shuffle).
+- Walk-forward value: fractions 0.4 / 0.55 / 0.7 of the 95 dated comps, oldest first.
+- Walk-forward odds: fractions 0.3 / 0.4 / 0.5 / 0.6 / 0.7 of the 383 dated protocols.
+- LOO over the full pool. Locked holdout: newest 20% of dated rows, touched once.
+- Standardisation inside each fold (means/SDs from the training fold only).
+- Nested parameters: inner 5-fold CV (seed 7) on the training fold only;
+  ties go to the LAST (most conservative) candidate.
 
-## C. Category-multiple value model (Abdududu formula, as published)
-- implied = TVL x category-median(mcap/TVL) shrunk toward the global
-  median with k=3 x (TVL/$100M)^(exponent-1) x bounded momentum 0.8-1.5.
-- Pre-registered exactly as published: k=3; exponent = OLS slope on the
-  TRAINING comps of the fold; global median = median(mcap/TVL) on the
-  TRAINING comps; category median on the TRAINING comps; shrinkage
-  (n*med_cat + k*med_global)/(n+k); momentum = clamp(1+g, 0.8, 1.5) with
-  g = 7-day growth fraction clamped [-0.6, +1.2].
-- Two pre-registered variants: momentum ON and momentum OFF.
-- Sensitivity (reported, not the ship decision): nested k sweep {1,3,5,10}.
-- Placebo: shuffled category labels must fail both blinds.
-- Ship rule: a pre-registered variant beats the curve on CV and WF by >0.01.
+## 2. Ship rule
 
-## D. Four-way bar
-- The Method view states the four ways and the win rule BEFORE the
-  results table. The locked holdout counts as the fourth way.
+- Value: beat the curve's CV **and** walk-forward log10 RMSE by > 0.01.
+- Odds: beat the blend's LOO **and** walk-forward Brier by > 0.01.
+- Incumbents: curve CV 0.9178 / WF 0.9258; blend Brier LOO 0.2037 / WF 0.2565.
+- Reproduction gate: the harness must reproduce the curve (CV 0.9178 / WF 0.9258)
+  and the blend (LOO 0.2037 / WF 0.2565) to 4 decimals before any challenger
+  result is trusted. If it cannot, the folds differ and nothing is decided.
 
-## F. One-per-ticker comp set
-- Primary dedup rule (PRE-REGISTERED): keep the highest-TVL row per
-  ticker (symbol). Sensitivity: keep the earliest-listed row per ticker.
-- AMENDMENT (6 Dec, after first data check, before the ship decision):
-  the brief inferred ~36 duplicate tickers (128 -> 92) from a tagline.
-  The snapshot refutes it: all 128 comps carry distinct symbols and
-  distinct gecko_ids; case-insensitively there is exactly ONE collision
-  (Beefy BIFI vs BiFi BIFI — two different protocols). One-per-ticker
-  therefore gives 127 comps, not 92, and the rival "92" figure is not
-  reproducible from the sealed snapshot (no natural exclusion gives 92;
-  closest is 94 excluding the wrapped/staked/bridge/CEX categories).
-  The rule stands as pre-registered; only the count changes, and the
-  test now reports 127 vs 128 with the negative control a random
-  127-comp subset.
-- Paired scoring: folds defined on the 128 comps (same seeds/cutoffs);
-  the dedup model trains on the deduped training subset; both models are
-  scored on the SAME held-out comps of the fold.
-- Negative control: a random 127-comp subset refit must not beat the
-  128-comp curve.
-- Ship rule: beats the 128-comp curve on CV and WF by >0.01.
+## 3. Value challengers
 
-## G. Nested calibration by fifths (odds)
-- Outer: the 5 walk-forward folds. Inner: 10-fold CV on the training
-  part only, producing out-of-fold predictions; the fifths calibrator
-  (fifth's observed rate) is fit on those OOF predictions, frozen, then
-  applied once to the outer test fold.
-- Adopt only if: the calibrated Brier beats the uncalibrated Brier on
-  >=4 of the 5 outer folds AND the paired bootstrap CI (2000 resamples,
-  seed 20261206) on the pooled Brier difference excludes 0.
-- Placebo: calibrator fit on shuffled OOF predictions must not improve.
+- V1. Category slopes: per-category OLS slope shrunk toward the global slope,
+  slope_c = (n_c * slope_c + k * slope_global) / (n_c + k), k nested {5, 15, 50};
+  intercept refit per category at the shrunk slope. Categories with n_c < 3
+  take the global slope outright.
+- V2. Quadratic curve: y = a + b*x + c*x^2, x = log10(TVL). Plain OLS, no tuning.
+- V3. Piecewise linear: one breakpoint in x = log10(TVL), nested {7.0, 7.5, 8.0, 8.5};
+  two segments, continuous at the break.
+- V4. Median (L1) fit: IRLS with weights 1 / max(|r|, 0.05), intercept + slope,
+  50 rounds max, start from OLS.
+- V5. Winsorized OLS: clip y-residuals at ±k SD and refit once, k nested {2.0, 2.5, 3.0}.
+- V6. Growth interactions: (a) curve + g + g^2; (b) curve + g*(x - mean x),
+  g = clipped growth fraction. Plain OLS on the design, no tuning.
+- V7. Recency-weighted OLS: weights exp(-age / tau) on dated comps,
+  tau nested {365, 730, 1460} days.
+- V8. Curve + category-multiple ensemble: prediction in log space,
+  w * curve + (1 - w) * catmult, w nested {0.25, 0.5, 0.75}; catmult is the
+  v4 formula (category median mcap/TVL shrunk k=3 toward global 0.214,
+  momentum OFF — the momentum variant already failed).
 
-## What is NOT re-tested
-v3's failed challengers (3-signal ridge, 2-year odds, shrinkage
-pseudo-counts 2/10/20, blend-weight sweeps, double-gate table, category
-dummies in the logistic) — no changed design, no re-run. Their numbers
-are carried from v3 NOTES.md as the record.
+## 4. Odds challengers
+
+- O1. Hazard as a logistic feature: the 12-month hazard (fitted as in v4:
+  piecewise-constant per age bucket by current-status ML) added as a fifth
+  input to the blend's logistic.
+- O2. Chains × age interaction: logistic + log-chains * log-age term.
+- O3. Age × growth-sign table: table cells by age bucket × growth sign
+  (gainer if change_7d > 0, faller otherwise, null counts as faller),
+  shrink 5, blended 50/50 with the same logistic as the incumbent.
+
+## 5. Placebos (must fail both blinds, or the win is not real)
+
+- P1. V1 with shuffled category labels.
+- P2. V6 with shuffled growth values.
+- P3. O1 with shuffled hazard values.
+
+## 6. What ships if nothing beats the incumbents
+
+The v2/v3/v4 models ship unchanged (curve + ever-blend), and v5's gains are
+the dashboard instruments in research.md §3 (category view, verdict explainer,
+sensitivity panel, miss audit, value decomposition, top calls). The NOTES.md
+must then state the honest ceiling exactly as v4's did: the dev score is
+unlikely to rise on the model, and the new views are the lever.

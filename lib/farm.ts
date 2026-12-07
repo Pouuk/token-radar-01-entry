@@ -1,4 +1,4 @@
-// Radar v4 — costed farm plans and the portfolio planner.
+// Token radar v5 ("Steady Compass") — costed farm plans and the portfolio planner.
 //
 // One scenario, stated up front and used for every row:
 //   - the airdrop pool is 10% of the row's expected (odds-weighted) value;
@@ -21,12 +21,12 @@
 // Gas is priced by the protocol's cheapest chain: Ethereum ~$12, Solana
 // ~$0.05, major L2s ~$1, everything else ~$0.50 a transaction.
 //
-// The portfolio planner (new in v4) answers the next question: given a
-// budget and a number of hours a week, which rows does a farmer
-// actually take? Greedy by net-per-hour, under a capital cap and a
-// weekly-hours cap, skipping SKIP rows and the quarantined giants. The
-// planner is honest about the base case: the FARM set is only 5 rows,
-// so at small budgets it mostly restates the board.
+// The portfolio planner answers the next question: given a budget and a
+// number of hours a week, which rows does a farmer actually take?
+// Greedy by net-per-hour, under a capital cap and a weekly-hours cap,
+// skipping SKIP rows and the quarantined giants. The planner is honest
+// about the base case: the FARM set is only 5 rows, so at small budgets
+// it mostly restates the board.
 
 import { ageOr, type Proto } from './snap.ts';
 
@@ -398,4 +398,18 @@ export function planPortfolio(rows: PlannerRow[], budget: number, hoursPerWeek: 
     leftOut,
     eligible: eligible.length,
   };
+}
+
+/** The farm queue: eligible rows in net-per-hour order with running capital and net — the capital curve's data. */
+export function farmQueue(rows: PlannerRow[]): { slug: string; name: string; capital: number; net: number; netPerHour: number; cumCapital: number; cumNet: number }[] {
+  const eligible = rows
+    .filter((r) => r.verdict !== 'SKIP' && !r.quarantined)
+    .sort((a, b) => b.netPerHour - a.netPerHour || a.rank - b.rank);
+  let cumCapital = 0;
+  let cumNet = 0;
+  return eligible.map((r) => {
+    cumCapital += r.capital;
+    cumNet += r.net;
+    return { slug: r.slug, name: r.name, capital: r.capital, net: r.net, netPerHour: r.netPerHour, cumCapital, cumNet };
+  });
 }
