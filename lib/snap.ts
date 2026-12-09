@@ -1,4 +1,4 @@
-// Token radar v5 ("Steady Compass") — the snapshot and the ranking rule.
+// Radar v6 — the snapshot and the ranking rule.
 //
 // The sealed input carries ten fields per protocol. The ranking rule is
 // the house watchlist's own, written here as a list of named rules so
@@ -6,10 +6,11 @@
 // aside: a pre-token protocol is rankable unless it is a wrapped,
 // staked or bridged product of a token that already trades (category),
 // a versioned pool of another protocol (name), a wrapped or staked form
-// by name, or an exchange product. The rule runs in a fixed order, so
-// each excluded protocol names exactly one rule.
+// by name, or an exchange product. The rules run in a fixed order, so
+// each excluded protocol names exactly one rule. Rewritten for v6;
+// the rules, the order and the lane filing are v4's.
 
-import { clamp } from './tool.ts';
+import { clamp } from './num.ts';
 
 export interface Proto {
   slug: string;
@@ -63,17 +64,54 @@ export function isPreToken(p: Proto): boolean {
   return p.mcap === null && p.gecko === null && p.symbol === null;
 }
 
+/** 7-day growth in per cent, clamped to [-60, +120], as a fraction. */
+export function growth(chg7d: number | null): number {
+  return clamp(chg7d ?? 0, -60, 120) / 100;
+}
+
+// ---- the exclusion rules (fixed order; first match names the rule) ----
+
 const VERSIONED = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
 const BAD_CATS = new Set(['Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC', 'CEX']);
 const WRAPPED = /\b(wrapped|staked|staking)\b/i;
 const EXCHANGE = /^(Binance|Coinbase|Bybit|Kraken|Bitget|OKX|Bitfinex|Gemini)\b/;
 
-/** The house exclusion rules, in fixed order; the first match names the reason. */
+interface Rule {
+  key: string;
+  why: (p: Proto) => string | null;
+}
+
+const RULES: Rule[] = [
+  {
+    key: 'category',
+    why: (p) =>
+      BAD_CATS.has(p.category ?? '')
+        ? `category ${p.category} — a wrapped, staked or bridged product, not a protocol awaiting its own token`
+        : null,
+  },
+  {
+    key: 'versioned',
+    why: (p) => (VERSIONED.test(p.name) ? 'versioned name — a versioned pool of another protocol' : null),
+  },
+  {
+    key: 'wrapped-word',
+    why: (p) =>
+      WRAPPED.test(p.name)
+        ? 'wrapped / staked word in the name — a wrapped or staked form of a token that already trades'
+        : null,
+  },
+  {
+    key: 'exchange',
+    why: (p) => (EXCHANGE.test(p.name) ? 'exchange-prefixed name — an exchange product, not an independent protocol' : null),
+  },
+];
+
+/** Why a pre-token protocol is set aside, or null when the board may rank it. */
 export function excludeReason(p: Proto): string | null {
-  if (BAD_CATS.has(p.category ?? '')) return `category ${p.category} — a wrapped, staked or bridged product, not a protocol awaiting its own token`;
-  if (VERSIONED.test(p.name)) return 'versioned name — a versioned pool of another protocol';
-  if (WRAPPED.test(p.name)) return 'wrapped / staked word in the name — a wrapped or staked form of a token that already trades';
-  if (EXCHANGE.test(p.name)) return 'exchange-prefixed name — an exchange product, not an independent protocol';
+  for (const r of RULES) {
+    const why = r.why(p);
+    if (why !== null) return why;
+  }
   return null;
 }
 
@@ -82,10 +120,7 @@ export function isRankable(p: Proto): boolean {
   return isPreToken(p) && excludeReason(p) === null;
 }
 
-/** 7-day growth in per cent, clamped to [-60, +120], as a fraction. */
-export function growth(chg7d: number | null): number {
-  return clamp(chg7d ?? 0, -60, 120) / 100;
-}
+// ---- the ledger: every protocol in exactly one lane ----
 
 export interface Lane {
   key: string;
@@ -140,6 +175,8 @@ export function ledgerOf(snap: Snap): Ledger {
     audit,
   };
 }
+
+// ---- parsing ----
 
 /** The snapshot out of a file's text, refused unless it has the scored shape. */
 export function parseSnap(text: string): Snap {

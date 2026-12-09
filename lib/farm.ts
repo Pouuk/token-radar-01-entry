@@ -1,4 +1,4 @@
-// Token radar v5 ("Steady Compass") — costed farm plans and the portfolio planner.
+// Radar v6 — costed farm plans and the portfolio planner.
 //
 // One scenario, stated up front and used for every row:
 //   - the airdrop pool is 10% of the row's expected (odds-weighted) value;
@@ -16,7 +16,8 @@
 // a row that clears the P10 thresholds while its own arithmetic loses
 // money — the giants, where a $150 position is a rounding error of the
 // TVL — is THIN, not FARM, because a verdict that says "farm this" on
-// a money-losing plan is not a verdict.
+// a money-losing plan is not a verdict. Rewritten for v6; the scenario,
+// the tiers and the step texts are v4's.
 //
 // Gas is priced by the protocol's cheapest chain: Ethereum ~$12, Solana
 // ~$0.05, major L2s ~$1, everything else ~$0.50 a transaction.
@@ -24,9 +25,7 @@
 // The portfolio planner answers the next question: given a budget and a
 // number of hours a week, which rows does a farmer actually take?
 // Greedy by net-per-hour, under a capital cap and a weekly-hours cap,
-// skipping SKIP rows and the quarantined giants. The planner is honest
-// about the base case: the FARM set is only 5 rows, so at small budgets
-// it mostly restates the board.
+// skipping SKIP rows and the quarantined giants.
 
 import { ageOr, type Proto } from './snap.ts';
 
@@ -82,6 +81,80 @@ interface Moves {
   weekly: (name: string, chain: string) => string;
 }
 
+type MoveSet = [string[], (name: string, capital: number, chain: string) => string, (name: string, capital: number, chain: string) => string, (name: string, chain: string) => string];
+
+/** The category's mechanism, as a table: keyword hits -> main / second / weekly action. First match wins. */
+const MOVE_SETS: MoveSet[] = [
+  [['curator', 'allocator'],
+    (name, capital, chain) => `Deposit $${capital} into a ${name} vault on ${chain} and keep the shares`,
+    (name, capital, chain) => `Allocate a second, smaller deposit to a different ${name} vault on ${chain}, so the wallet shows two vaults`,
+    (name) => `Top up or rebalance one ${name} vault position this week`],
+  [['lend', 'cdp', 'collateral'],
+    (name, capital, chain) => `Supply $${capital} of USDC to ${name} on ${chain} and keep the position open`,
+    (name, capital, chain) => `Borrow a small amount against the $${capital} supply on ${name} and repay it, so the wallet shows borrowing as well as supplying`,
+    (name) => `Top up the ${name} supply or adjust the borrow a little this week`],
+  [['dex', 'liquidity manager'],
+    (name, capital, chain) => `Provide $${capital} of liquidity to ${name}'s main pool on ${chain} and keep the position open`,
+    (name, capital, chain) => `Swap a small amount through the ${name} pool on ${chain} so the wallet shows trading as well as liquidity`,
+    (name) => `Claim the ${name} pool fees and add them back to the position this week`],
+  [['yield', 'farm', 'aggregator'],
+    (name, capital, chain) => `Deposit $${capital} into ${name}'s main yield vault on ${chain} and keep the position open`,
+    (name, capital, chain) => `Stake the receipt token from the ${name} deposit so the wallet shows a second layer of participation`,
+    (name) => `Harvest the ${name} yield and restake it this week`],
+  [['derivative', 'perpetual', 'basis', 'interest rate'],
+    (name, capital, chain) => `Deposit $${capital} of USDC as margin on ${name} on ${chain} and open one small hedge`,
+    (name, capital, chain) => `Close the first ${name} hedge and reopen it at a new size, so the wallet shows two filled trades`,
+    (name) => `Roll the open ${name} hedge to the next funding window this week`],
+  [['rwa'],
+    (name, capital, chain) => `Mint $${capital} of the protocol's yield-bearing asset through ${name} on ${chain} and hold it`,
+    (name, capital, chain) => `Mint a second, smaller tranche of the ${name} asset so the wallet shows two mints`,
+    (name) => `Claim the ${name} yield that has accrued this week`],
+  [['restak', 'staking'],
+    (name, capital, chain) => `Stake $${capital} of the chain's staking asset through ${name} on ${chain} and keep the receipt`,
+    (name, capital, chain) => `Restake the staking rewards from ${name} so the wallet shows compounding, not a single deposit`,
+    (name) => `Claim the ${name} staking rewards and restake them this week`],
+  [['prediction'],
+    (name, capital, chain) => `Fund $${capital} and place one market position on ${name} on ${chain}`,
+    (name, capital, chain) => `Place a position on a second, different ${name} market so the wallet shows two markets`,
+    (name) => `Place one new ${name} market position this week`],
+  [['insurance'],
+    (name, capital, chain) => `Buy $${capital} of cover from ${name} on ${chain} and keep the policy`,
+    (name, capital, chain) => `Buy a second, smaller ${name} cover on a different protocol so the wallet shows two policies`,
+    (name) => `Check the ${name} policy and stake any cover rewards this week`],
+  [['stable'],
+    (name, capital, chain) => `Mint or deposit $${capital} of the stable asset through ${name} on ${chain} and hold it`,
+    (name, capital, chain) => `Swap a small amount between the ${name} stable asset and USDC so the wallet shows both holding and trading`,
+    (name) => `Top up the ${name} stable position a little this week`],
+  [['bridge'],
+    (name, capital, chain) => `Bridge $${capital} of USDC to ${chain} through ${name} and use the bridged funds in its app`,
+    (name, capital, chain) => `Bridge a small amount back through ${name} so the wallet shows two-way bridge use`,
+    (name) => `Bridge a small amount through ${name} this week`],
+  [['chain'],
+    (name, capital, chain) => `Bridge $${capital} to ${chain} through ${name} and use it in the chain's flagship app`,
+    (name, capital, chain) => `Stake a small amount of the ${chain} gas token through ${name} so the wallet shows staking as well as bridging`,
+    (name) => `Make one on-chain transaction on ${name}'s chain this week`],
+  [['payment', 'card'],
+    (name, capital, chain) => `Fund $${capital} into ${name} on ${chain} and keep the balance available`,
+    (name, capital, chain) => `Make one payment with the ${name} balance so the wallet shows spending as well as funding`,
+    (name) => `Make one small payment through ${name} this week`],
+  [['index'],
+    (name, capital, chain) => `Buy $${capital} of the ${name} index on ${chain} and hold it`,
+    (name, capital, chain) => `Rebalance the ${name} index position once so the wallet shows two index actions`,
+    (name) => `Top up the ${name} index position a little this week`],
+  [['otc'],
+    (name, capital, chain) => `Place a $${capital} order on the ${name} OTC desk on ${chain}`,
+    (name, capital, chain) => `Place a second, smaller ${name} OTC order at a different price`,
+    (name) => `Check the ${name} order book and refresh the order this week`],
+  [['governance'],
+    (name, capital, chain) => `Deposit $${capital} into ${name} on ${chain} and vote on an open proposal`,
+    (name, capital, chain) => `Delegate a small part of the ${name} voting power so the wallet shows delegation as well as voting`,
+    (name) => `Vote on a new ${name} proposal this week`],
+  [['btc', 'bitcoin'],
+    (name, capital, chain) => `Mint $${capital} of the BTC-backed asset through ${name} on ${chain} and hold it`,
+    (name, capital, chain) => `Use the ${name} BTC-backed asset as collateral for a small borrow so the wallet shows two uses`,
+    (name) => `Top up the ${name} BTC-backed position a little this week`],
+];
+
 const GENERIC: Moves = {
   main: (name, capital, chain) => `Deposit $${capital} of USDC into ${name} on ${chain} and keep the position open`,
   second: (name, capital, chain) => `Make a second, different qualifying action on ${name} — a swap, a borrow or a vote — so the wallet shows more than one deposit on ${chain}`,
@@ -91,124 +164,8 @@ const GENERIC: Moves = {
 /** The category's mechanism: what the main action, the second action and the weekly action are. */
 export function movesFor(category: string | null): Moves {
   const c = (category ?? '').toLowerCase();
-  if (c.includes('curator') || c.includes('allocator')) {
-    return {
-      main: (name, capital, chain) => `Deposit $${capital} into a ${name} vault on ${chain} and keep the shares`,
-      second: (name, capital, chain) => `Allocate a second, smaller deposit to a different ${name} vault on ${chain}, so the wallet shows two vaults`,
-      weekly: (name) => `Top up or rebalance one ${name} vault position this week`,
-    };
-  }
-  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) {
-    return {
-      main: (name, capital, chain) => `Supply $${capital} of USDC to ${name} on ${chain} and keep the position open`,
-      second: (name, capital, chain) => `Borrow a small amount against the $${capital} supply on ${name} and repay it, so the wallet shows borrowing as well as supplying`,
-      weekly: (name) => `Top up the ${name} supply or adjust the borrow a little this week`,
-    };
-  }
-  if (c.includes('dex') || c.includes('liquidity manager')) {
-    return {
-      main: (name, capital, chain) => `Provide $${capital} of liquidity to ${name}'s main pool on ${chain} and keep the position open`,
-      second: (name, capital, chain) => `Swap a small amount through the ${name} pool on ${chain} so the wallet shows trading as well as liquidity`,
-      weekly: (name) => `Claim the ${name} pool fees and add them back to the position this week`,
-    };
-  }
-  if (c.includes('yield') || c.includes('farm') || c.includes('aggregator')) {
-    return {
-      main: (name, capital, chain) => `Deposit $${capital} into ${name}'s main yield vault on ${chain} and keep the position open`,
-      second: (name, capital, chain) => `Stake the receipt token from the ${name} deposit so the wallet shows a second layer of participation`,
-      weekly: (name) => `Harvest the ${name} yield and restake it this week`,
-    };
-  }
-  if (c.includes('derivative') || c.includes('perpetual') || c.includes('basis') || c.includes('interest rate')) {
-    return {
-      main: (name, capital, chain) => `Deposit $${capital} of USDC as margin on ${name} on ${chain} and open one small hedge`,
-      second: (name, capital, chain) => `Close the first ${name} hedge and reopen it at a new size, so the wallet shows two filled trades`,
-      weekly: (name) => `Roll the open ${name} hedge to the next funding window this week`,
-    };
-  }
-  if (c.includes('rwa')) {
-    return {
-      main: (name, capital, chain) => `Mint $${capital} of the protocol's yield-bearing asset through ${name} on ${chain} and hold it`,
-      second: (name, capital, chain) => `Mint a second, smaller tranche of the ${name} asset so the wallet shows two mints`,
-      weekly: (name) => `Claim the ${name} yield that has accrued this week`,
-    };
-  }
-  if (c.includes('restak') || c.includes('staking')) {
-    return {
-      main: (name, capital, chain) => `Stake $${capital} of the chain's staking asset through ${name} on ${chain} and keep the receipt`,
-      second: (name, capital, chain) => `Restake the staking rewards from ${name} so the wallet shows compounding, not a single deposit`,
-      weekly: (name) => `Claim the ${name} staking rewards and restake them this week`,
-    };
-  }
-  if (c.includes('prediction')) {
-    return {
-      main: (name, capital, chain) => `Fund $${capital} and place one market position on ${name} on ${chain}`,
-      second: (name, capital, chain) => `Place a position on a second, different ${name} market so the wallet shows two markets`,
-      weekly: (name) => `Place one new ${name} market position this week`,
-    };
-  }
-  if (c.includes('insurance')) {
-    return {
-      main: (name, capital, chain) => `Buy $${capital} of cover from ${name} on ${chain} and keep the policy`,
-      second: (name, capital, chain) => `Buy a second, smaller ${name} cover on a different protocol so the wallet shows two policies`,
-      weekly: (name) => `Check the ${name} policy and stake any cover rewards this week`,
-    };
-  }
-  if (c.includes('stable')) {
-    return {
-      main: (name, capital, chain) => `Mint or deposit $${capital} of the stable asset through ${name} on ${chain} and hold it`,
-      second: (name, capital, chain) => `Swap a small amount between the ${name} stable asset and USDC so the wallet shows both holding and trading`,
-      weekly: (name) => `Top up the ${name} stable position a little this week`,
-    };
-  }
-  if (c.includes('bridge')) {
-    return {
-      main: (name, capital, chain) => `Bridge $${capital} of USDC to ${chain} through ${name} and use the bridged funds in its app`,
-      second: (name, capital, chain) => `Bridge a small amount back through ${name} so the wallet shows two-way bridge use`,
-      weekly: (name) => `Bridge a small amount through ${name} this week`,
-    };
-  }
-  if (c.includes('chain')) {
-    return {
-      main: (name, capital, chain) => `Bridge $${capital} to ${chain} through ${name} and use it in the chain's flagship app`,
-      second: (name, capital, chain) => `Stake a small amount of the ${chain} gas token through ${name} so the wallet shows staking as well as bridging`,
-      weekly: (name) => `Make one on-chain transaction on ${name}'s chain this week`,
-    };
-  }
-  if (c.includes('payment') || c.includes('card')) {
-    return {
-      main: (name, capital, chain) => `Fund $${capital} into ${name} on ${chain} and keep the balance available`,
-      second: (name, capital, chain) => `Make one payment with the ${name} balance so the wallet shows spending as well as funding`,
-      weekly: (name) => `Make one small payment through ${name} this week`,
-    };
-  }
-  if (c.includes('index')) {
-    return {
-      main: (name, capital, chain) => `Buy $${capital} of the ${name} index on ${chain} and hold it`,
-      second: (name, capital, chain) => `Rebalance the ${name} index position once so the wallet shows two index actions`,
-      weekly: (name) => `Top up the ${name} index position a little this week`,
-    };
-  }
-  if (c.includes('otc')) {
-    return {
-      main: (name, capital, chain) => `Place a $${capital} order on the ${name} OTC desk on ${chain}`,
-      second: (name, capital, chain) => `Place a second, smaller ${name} OTC order at a different price`,
-      weekly: (name) => `Check the ${name} order book and refresh the order this week`,
-    };
-  }
-  if (c.includes('governance')) {
-    return {
-      main: (name, capital, chain) => `Deposit $${capital} into ${name} on ${chain} and vote on an open proposal`,
-      second: (name, capital, chain) => `Delegate a small part of the ${name} voting power so the wallet shows delegation as well as voting`,
-      weekly: (name) => `Vote on a new ${name} proposal this week`,
-    };
-  }
-  if (c.includes('btc') || c.includes('bitcoin')) {
-    return {
-      main: (name, capital, chain) => `Mint $${capital} of the BTC-backed asset through ${name} on ${chain} and hold it`,
-      second: (name, capital, chain) => `Use the ${name} BTC-backed asset as collateral for a small borrow so the wallet shows two uses`,
-      weekly: (name) => `Top up the ${name} BTC-backed position a little this week`,
-    };
+  for (const [keys, main, second, weekly] of MOVE_SETS) {
+    if (keys.some((k) => c.includes(k))) return { main, second, weekly };
   }
   return GENERIC;
 }
@@ -398,18 +355,4 @@ export function planPortfolio(rows: PlannerRow[], budget: number, hoursPerWeek: 
     leftOut,
     eligible: eligible.length,
   };
-}
-
-/** The farm queue: eligible rows in net-per-hour order with running capital and net — the capital curve's data. */
-export function farmQueue(rows: PlannerRow[]): { slug: string; name: string; capital: number; net: number; netPerHour: number; cumCapital: number; cumNet: number }[] {
-  const eligible = rows
-    .filter((r) => r.verdict !== 'SKIP' && !r.quarantined)
-    .sort((a, b) => b.netPerHour - a.netPerHour || a.rank - b.rank);
-  let cumCapital = 0;
-  let cumNet = 0;
-  return eligible.map((r) => {
-    cumCapital += r.capital;
-    cumNet += r.net;
-    return { slug: r.slug, name: r.name, capital: r.capital, net: r.net, netPerHour: r.netPerHour, cumCapital, cumNet };
-  });
 }

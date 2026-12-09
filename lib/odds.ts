@@ -1,18 +1,17 @@
-// Token radar v5 ("Steady Compass") — the token-odds model and its held-out tests.
+// Radar v6 — the token-odds model and its held-out tests.
 //
 // The modelled quantity is a cohort rate, never a launch date: the share
 // of protocols like this one that already record a token. The shipped
 // odds are the 50/50 blend of an age-matched category table and a
-// logistic regression — the v2/v3 blend, which still has to earn its
-// place against the new challengers below.
+// logistic regression — the v2/v3/v4 blend, which still has to earn its
+// place against the challenger below. Rewritten for v6; the fits, the
+// folds and the numbers are v4's.
 //
-// v5's new odds ideas (pre-registered in scratch/PRE-REG.md): the
-// 12-month hazard as a fifth logistic feature (O1), a chains x age
-// interaction (O2), and an age x growth-sign table (O3). v4's hazard
-// (the 12-month framing) is carried live in the table: its implied
-// ever-rate is scored on the same pool and target as the blend, and the
-// board shows the 12-month hazard per row as a second, conditional
-// reading whether or not it ships.
+// The v4 hazard idea (12-month window) is re-run as the reproduction
+// battery: a discrete-time hazard — the chance a protocol launches a
+// token in the NEXT 12 months GIVEN it has survived tokenless to its
+// current age — fitted on the interval-censored likelihood, no launch
+// date invented. No new odds challenger is proposed in v6.
 //
 // One hard fact bounds this whole file: the snapshot carries NO token
 // launch dates — only listing dates (the day DefiLlama began tracking
@@ -21,9 +20,9 @@
 // its implied ever-rate is what gets scored against the blend, on the
 // same pool and the same target, or not at all.
 
-import { brier, clamp, mean, median, rng, shuffled, solve } from './tool.ts';
-import { cvSplits, holdoutSplit, WF_FRACS_ODDS, type Split } from './splits.ts';
-import { ageDays, excludeReason, growth, isPreToken, type Proto, type Snap } from './snap.ts';
+import { brier, clamp, median, solve, shuffled, rng } from './num.ts';
+import { cvSplits, holdoutSplit, wfSplits, WF_FRACS_ODDS, type Split } from './folds.ts';
+import { ageDays, ageOr, growth, isPreToken, type Proto, type Snap } from './snap.ts';
 
 /** One protocol of the odds pool: dated, rankable-shaped, token or not. */
 export interface OddsRow {
@@ -38,8 +37,12 @@ export interface OddsRow {
 
 /** The odds pool: dated protocols, the excluded products set aside. */
 export function oddsPool(snap: Snap): OddsRow[] {
+  const VERSIONED = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
+  const BADCAT = new Set(['Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC', 'CEX']);
+  const WORD = /\b(wrapped|staked|staking)\b/i;
+  const EXCH = /^(Binance|Coinbase|Bybit|Kraken|Bitget|OKX|Bitfinex|Gemini)\b/;
   return snap.protos
-    .filter((p) => p.listedAt !== null && excludeReason(p) === null)
+    .filter((p) => p.listedAt !== null && !BADCAT.has(p.category ?? '') && !VERSIONED.test(p.name) && !WORD.test(p.name) && !EXCH.test(p.name))
     .map((p) => ({
       slug: p.slug,
       category: p.category,
@@ -72,6 +75,8 @@ export function ageBucket(age: number): number {
 export function oddsCat(category: string | null): string {
   return category ?? 'Other';
 }
+
+// ---- the age-matched table ----
 
 /** The fitted age-matched table: bucket rates and shrunken cell counts. */
 export interface OddsTable {
@@ -130,6 +135,8 @@ export function tableDetail(table: OddsTable, category: string | null, age: numb
   return { odds: clamp((cell[3] + 5 * bucketRate) / (cell[2] + 5), 0.05, 0.95), cellN: cell[2], cellY: cell[3], bucketRate, hasCell: true };
 }
 
+// ---- the logistic ----
+
 /** The logistic's four raw features, in the order the coefficients use. */
 export function oddsFeatures(tvl: number, age: number, chg7d: number | null, chainCount: number): number[] {
   return [Math.log(tvl), Math.log(1 + age), growth(chg7d), Math.log(1 + chainCount)];
@@ -142,9 +149,9 @@ export interface OddsLogistic {
   beta: number[]; // intercept first, then the four standardised features
 }
 
-export function fitLogistic(rows: OddsRow[], featureFn: (r: OddsRow) => number[] = (r) => oddsFeatures(r.tvl, r.age, r.chg7d, r.chains.length), warmBeta?: number[]): OddsLogistic {
-  const raw = rows.map((r) => featureFn(r));
-  const k = raw[0]!.length;
+export function fitLogistic(rows: OddsRow[], warmBeta?: number[]): OddsLogistic {
+  const raw = rows.map((r) => oddsFeatures(r.tvl, r.age, r.chg7d, r.chains.length));
+  const k = 4;
   const means = Array.from({ length: k }, (_, j) => raw.reduce((s, r) => s + r[j]!, 0) / raw.length);
   const sds = Array.from({ length: k }, (_, j) => {
     const v = Math.sqrt(raw.reduce((s, r) => s + (r[j]! - means[j]!) ** 2, 0) / raw.length);
@@ -152,26 +159,26 @@ export function fitLogistic(rows: OddsRow[], featureFn: (r: OddsRow) => number[]
   });
   const Z = raw.map((r) => [1, ...r.map((v, j) => (v - means[j]!) / sds[j]!)]);
   const y = rows.map((r) => r.y);
-  const beta = warmBeta ? warmBeta.slice() : new Array<number>(k + 1).fill(0);
+  let beta = warmBeta ? warmBeta.slice() : new Array<number>(5).fill(0);
   const lambda = 1;
   for (let it = 0; it < 25; it++) {
     const pr = Z.map((z) => 1 / (1 + Math.exp(-z.reduce((s, v, j) => s + v * beta[j]!, 0))));
-    const grad = new Array<number>(k + 1).fill(0);
-    const hess = Array.from({ length: k + 1 }, () => new Array<number>(k + 1).fill(0));
+    const grad = new Array<number>(5).fill(0);
+    const hess = Array.from({ length: 5 }, () => new Array<number>(5).fill(0));
     for (let i = 0; i < Z.length; i++) {
       const w = pr[i]! * (1 - pr[i]!);
-      for (let a = 0; a < k + 1; a++) {
+      for (let a = 0; a < 5; a++) {
         grad[a]! += Z[i]![a]! * (y[i]! - pr[i]!);
-        for (let b = 0; b < k + 1; b++) hess[a]![b]! += Z[i]![a]! * Z[i]![b]! * w;
+        for (let b = 0; b < 5; b++) hess[a]![b]! += Z[i]![a]! * Z[i]![b]! * w;
       }
     }
-    for (let a = 1; a < k + 1; a++) {
+    for (let a = 1; a < 5; a++) {
       grad[a]! -= lambda * beta[a]!;
       hess[a]![a]! += lambda;
     }
     const step = solve(hess, grad);
     let biggest = 0;
-    for (let a = 0; a < k + 1; a++) {
+    for (let a = 0; a < 5; a++) {
       beta[a]! += step[a]!;
       biggest = Math.max(biggest, Math.abs(step[a]!));
     }
@@ -183,14 +190,6 @@ export function fitLogistic(rows: OddsRow[], featureFn: (r: OddsRow) => number[]
 /** A row's logistic odds. */
 export function logisticOdds(m: OddsLogistic, tvl: number, age: number, chg7d: number | null, chainCount: number): number {
   const f = oddsFeatures(tvl, age, chg7d, chainCount);
-  const z = [1, ...f.map((v, j) => (v - m.means[j]!) / m.sds[j]!)];
-  const s = z.reduce((a, v, j) => a + v * m.beta[j]!, 0);
-  return 1 / (1 + Math.exp(-s));
-}
-
-/** A row's logistic odds under an arbitrary feature function (O1/O2 use five features). */
-export function logisticOddsFeat(m: OddsLogistic, featureFn: (r: OddsRow) => number[], r: OddsRow): number {
-  const f = featureFn(r);
   const z = [1, ...f.map((v, j) => (v - m.means[j]!) / m.sds[j]!)];
   const s = z.reduce((a, v, j) => a + v * m.beta[j]!, 0);
   return 1 / (1 + Math.exp(-s));
@@ -210,7 +209,7 @@ export function blendOdds(model: OddsModel, p: Proto, age: number): number {
   return clamp(0.5 * t + 0.5 * l, 0.05, 0.95);
 }
 
-// ---- A. the hazard: piecewise-constant per age bucket, interval-censored ML ----
+// ---- the hazard: piecewise-constant per age bucket, interval-censored ML ----
 //
 // A row of age A contributes exposure t_b(A) days in bucket b (the
 // overlap of [0, A] with the bucket's span). The cumulative hazard to
@@ -317,11 +316,27 @@ export interface OddsFourWay {
   holdoutN: number;
 }
 
+export interface OddsExperiment {
+  name: string;
+  loo: number;
+  walkForward: number;
+  cv: number;
+  holdout: number;
+  note: string;
+}
+
+export interface CalibrationFifth {
+  fifth: number;
+  meanPred: number;
+  observed: number;
+  n: number;
+}
+
 /** A predictor factory: fit on training rows, predict one row. */
-export type PredictorFactory = (train: OddsRow[]) => (r: OddsRow) => number;
+type PredictorFactory = (train: OddsRow[]) => (r: OddsRow) => number;
 
 /** Score one predictor factory four ways on one pool. */
-export function scoreFourOdds(pool: OddsRow[], make: PredictorFactory): OddsFourWay {
+function scoreFourOdds(pool: OddsRow[], make: PredictorFactory): OddsFourWay {
   const n = pool.length;
   const ordered = pool.slice().sort((a, b) => b.age - a.age || (a.slug < b.slug ? -1 : 1)); // oldest first
   const orderIdx = ordered.map((r) => pool.indexOf(r));
@@ -365,55 +380,37 @@ export function scoreFourOdds(pool: OddsRow[], make: PredictorFactory): OddsFour
   };
 }
 
-const MARGIN = 0.01;
-
-/** Wins against the incumbent across the four ways (CV, WF, LOO, holdout), each by more than the margin. */
-export function winsVsBlend(scores: OddsFourWay, inc: OddsFourWay): number {
-  let wins = 0;
-  if (inc.cv - scores.cv > MARGIN) wins++;
-  if (inc.walkForward - scores.walkForward > MARGIN) wins++;
-  if (inc.loo - scores.loo > MARGIN) wins++;
-  if (inc.holdout - scores.holdout > MARGIN) wins++;
-  return wins;
-}
-
-export function beatsBothBlinds(scores: OddsFourWay, inc: OddsFourWay): boolean {
-  return inc.loo - scores.loo > MARGIN && inc.walkForward - scores.walkForward > MARGIN;
-}
-
-export const baseFeatures = (r: OddsRow): number[] => oddsFeatures(r.tvl, r.age, r.chg7d, r.chains.length);
-
-export const blendFactory = (fullLogistic: OddsLogistic, featureFn: (r: OddsRow) => number[] = baseFeatures): PredictorFactory => (train) => {
+const blendFactory = (fullLogistic: OddsLogistic): PredictorFactory => (train) => {
   const t = fitTable(train);
-  const l = fitLogistic(train, featureFn, fullLogistic.beta);
+  const l = fitLogistic(train, fullLogistic.beta);
   // No outer clamp here: the validation scores the blend as fitted,
   // exactly as v3 did (the 5%..95% clamp is the board's bounds rule,
   // applied in shippedOdds, not part of the fit).
-  return (r) => 0.5 * tableOdds(t, r.category, r.age) + 0.5 * logisticOddsFeat(l, featureFn, r);
+  return (r) => 0.5 * tableOdds(t, r.category, r.age) + 0.5 * logisticOdds(l, r.tvl, r.age, r.chg7d, r.chains.length);
 };
 
-export const tableFactory: PredictorFactory = (train) => {
+const tableFactory: PredictorFactory = (train) => {
   const t = fitTable(train);
   return (r) => tableOdds(t, r.category, r.age);
 };
 
-export const logisticFactory = (fullLogistic: OddsLogistic): PredictorFactory => (train) => {
-  const l = fitLogistic(train, baseFeatures, fullLogistic.beta);
+const logisticFactory = (fullLogistic: OddsLogistic): PredictorFactory => (train) => {
+  const l = fitLogistic(train, fullLogistic.beta);
   return (r) => logisticOdds(l, r.tvl, r.age, r.chg7d, r.chains.length);
 };
 
-export const baseFactory: PredictorFactory = (train) => {
+const baseFactory: PredictorFactory = (train) => {
   const g = train.reduce((s, r) => s + r.y, 0) / train.length;
   return () => g;
 };
 
-export const hazardFactory: PredictorFactory = (train) => {
+const hazardFactory: PredictorFactory = (train) => {
   const h = fitHazard(train);
   return (r) => hazardEver(h, r.age);
 };
 
 /** The category-shrunk hazard (secondary): per-category hazards shrunk toward the bucket hazard, pseudo-count 5. */
-export const hazardCatFactory: PredictorFactory = (train) => {
+const hazardCatFactory: PredictorFactory = (train) => {
   const h = fitHazard(train);
   const cats = [...new Set(train.map((r) => oddsCat(r.category)))];
   const perCat = new Map<string, number[]>();
@@ -437,66 +434,6 @@ export const hazardCatFactory: PredictorFactory = (train) => {
     return hazardEver(hs, r.age);
   };
 };
-
-// ---- v5 challengers O1–O3 (pre-registered) ----
-
-/** O1. The 12-month hazard as a fifth logistic feature, blended 50/50 with the table. */
-export const o1Factory: PredictorFactory = (train) => {
-  const table = fitTable(train);
-  const h = fitHazard(train);
-  const feat = (r: OddsRow): number[] => [...baseFeatures(r), hazard12(h, r.age)];
-  const log = fitLogistic(train, feat);
-  return (r) => 0.5 * tableOdds(table, r.category, r.age) + 0.5 * logisticOddsFeat(log, feat, r);
-};
-
-/** O2. Chains x age interaction in the logistic, blended 50/50 with the table. */
-export const o2Factory: PredictorFactory = (train) => {
-  const feat = (r: OddsRow): number[] => [...baseFeatures(r), Math.log(1 + r.chains.length) * Math.log(1 + r.age)];
-  const table = fitTable(train);
-  const log = fitLogistic(train, feat);
-  return (r) => 0.5 * tableOdds(table, r.category, r.age) + 0.5 * logisticOddsFeat(log, feat, r);
-};
-
-/** O3. Age x growth-sign table + logistic blend. */
-export const o3Factory: PredictorFactory = (train) => {
-  const sign = (r: OddsRow): string => ((r.chg7d ?? 0) > 0 ? 'up' : 'down');
-  const bucketN = AGE_BUCKETS.map(() => 0);
-  const bucketY = AGE_BUCKETS.map(() => 0);
-  const cellMap = new Map<string, { n: number; y: number }>();
-  for (const r of train) {
-    const b = ageBucket(r.age);
-    bucketN[b]!++;
-    bucketY[b]! += r.y;
-    const key = `${b}|${sign(r)}`;
-    const c = cellMap.get(key) ?? { n: 0, y: 0 };
-    c.n++;
-    c.y += r.y;
-    cellMap.set(key, c);
-  }
-  const bucketRates = bucketN.map((n, i) => (n > 0 ? bucketY[i]! / n : 0));
-  const log = fitLogistic(train, baseFeatures);
-  return (r) => {
-    const b = ageBucket(r.age);
-    const br = bucketRates[b]!;
-    const cell = cellMap.get(`${b}|${sign(r)}`);
-    const t = cell ? clamp((cell.y + 5 * br) / (cell.n + 5), 0.05, 0.95) : clamp(br, 0.05, 0.95);
-    const l = logisticOdds(log, r.tvl, r.age, r.chg7d, r.chains.length);
-    return 0.5 * t + 0.5 * l;
-  };
-};
-
-/** P3. O1 with shuffled hazard values (permutation over the whole pool, by slug). */
-export function placeboO1Factory(pool: OddsRow[]): PredictorFactory {
-  return (train) => {
-    const table = fitTable(train);
-    const h = fitHazard(train);
-    const perm = shuffled(pool.map((r) => hazard12(h, r.age)), rng(99));
-    const hzMap = new Map(pool.map((r, i) => [r.slug, perm[i]!]));
-    const feat = (r: OddsRow): number[] => [...baseFeatures(r), hzMap.get(r.slug) ?? 0.5];
-    const log = fitLogistic(train, feat);
-    return (r) => 0.5 * tableOdds(table, r.category, r.age) + 0.5 * logisticOddsFeat(log, feat, r);
-  };
-}
 
 // ---- G. nested calibration by fifths ----
 
@@ -559,7 +496,7 @@ export interface CalibrationTest {
 }
 
 /** The nested calibration test (G): outer WF folds, inner-CV fifths calibrator, paired bootstrap CI. */
-export function testCalibration(pool: OddsRow[], fullLogistic: OddsLogistic): CalibrationTest {
+function testCalibration(pool: OddsRow[], fullLogistic: OddsLogistic): CalibrationTest {
   const ordered = pool.slice().sort((a, b) => b.age - a.age || (a.slug < b.slug ? -1 : 1));
   const folds: { frac: number; raw: number; calibrated: number; n: number }[] = [];
   const diffs: number[] = []; // per-row squared-error differences, pooled across outer folds
@@ -618,13 +555,6 @@ export function testCalibration(pool: OddsRow[], fullLogistic: OddsLogistic): Ca
   };
 }
 
-export interface CalibrationFifth {
-  fifth: number;
-  meanPred: number;
-  observed: number;
-  n: number;
-}
-
 // ---- the validation run ----
 
 export interface OddsValidation {
@@ -666,17 +596,6 @@ export interface OddsValidation {
   /** The shipped odds: 'blend' unless the hazard passed both rules. */
   shipped: string;
   shippedNote: string;
-  /** v5's new odds challengers, live: O1–O3 with four-way scores and wins vs the blend. */
-  oddsChallengers: { spec: string; label: string; loo: number; walkForward: number; cv: number; holdout: number; wins: number; note: string }[];
-  /** P3, live: O1 with shuffled hazard values. */
-  placeboO1: { loo: number; walkForward: number; cv: number; holdout: number };
-  /** The O1 near-miss, in full: the closest odds call, and why it does not ship. */
-  o1Note: string;
-  /** The full-pool five-feature logistic coefficients (O1's fit), for the record. */
-  o1Beta5: number[];
-  /** Whether any v5 challenger shipped (none did). */
-  challengerShips: boolean;
-  challengerNote: string;
 }
 
 /** Validate the odds designs out of sample and decide table vs blend vs hazard. */
@@ -715,13 +634,13 @@ export function validateOdds(snap: Snap): { model: OddsModel; validation: OddsVa
   const shuffledAges = shuffled(pool.map((r) => r.age), rng(1234));
   const placeboPool = pool.map((r, i) => ({ ...r, age: shuffledAges[i]! }));
   const placeboFour = scoreFourOdds(placeboPool, hazardFactory);
-  const hazardWins =
+  const winsVsBlend =
     (blendBrier.cv - hazardFour.cv > 0.01 ? 1 : 0) +
     (blendBrier.walkForward - hazardFour.walkForward > 0.01 ? 1 : 0) +
     (blendBrier.loo - hazardFour.loo > 0.01 ? 1 : 0) +
     (blendBrier.holdout - hazardFour.holdout > 0.01 ? 1 : 0);
   const hazardShips =
-    blendBrier.loo - hazardFour.loo > 0.01 && blendBrier.walkForward - hazardFour.walkForward > 0.01 && hazardWins >= 3;
+    blendBrier.loo - hazardFour.loo > 0.01 && blendBrier.walkForward - hazardFour.walkForward > 0.01 && winsVsBlend >= 3;
 
   // G. Nested calibration by fifths.
   const calibrationTest = testCalibration(pool, fullLogistic);
@@ -733,7 +652,7 @@ export function validateOdds(snap: Snap): { model: OddsModel; validation: OddsVa
   for (let i = 0; i < pool.length; i++) {
     const train = pool.filter((_, j) => j !== i);
     const t = fitTable(train);
-    const l = fitLogistic(train, baseFeatures, fullLogistic.beta);
+    const l = fitLogistic(train, fullLogistic.beta);
     const row = pool[i]!;
     looBlend.push(clamp(0.5 * tableOdds(t, row.category, row.age) + 0.5 * logisticOdds(l, row.tvl, row.age, row.chg7d, row.chains.length), 0.05, 0.95));
     looY.push(row.y);
@@ -751,41 +670,6 @@ export function validateOdds(snap: Snap): { model: OddsModel; validation: OddsVa
       });
     }
   }
-
-  // v5 challengers O1–O3, live, in pre-registered order; P3 is the placebo.
-  const challengerDefs: [string, string, PredictorFactory][] = [
-    ['o1-hazard-feature', 'logistic + 12-month hazard as a fifth feature, blended 50/50 with the table', o1Factory],
-    ['o2-chains-age', 'logistic + chains x age interaction, blended 50/50 with the table', o2Factory],
-    ['o3-age-growth', 'age x growth-sign table + logistic blend', o3Factory],
-  ];
-  const oddsChallengers: OddsValidation['oddsChallengers'] = [];
-  let challengerShips = false;
-  let challengerNote = 'No v5 odds challenger beat the blend on both blinds by more than 0.01, so the blend ships unchanged.';
-  for (const [spec, label, factory] of challengerDefs) {
-    const scores = scoreFourOdds(pool, factory);
-    const wins = winsVsBlend(scores, blendBrier);
-    const ships = beatsBothBlinds(scores, blendBrier) && wins >= 3;
-    const note = ships
-      ? `${label} beat the blend on both blinds by more than 0.01 and won ${wins} of 4 ways, so it ships.`
-      : `${label} does not ship: LOO ${scores.loo.toFixed(4)} vs blend ${blendBrier.loo.toFixed(4)}, WF ${scores.walkForward.toFixed(4)} vs blend ${blendBrier.walkForward.toFixed(4)}, ${wins} of 4 ways won.`;
-    oddsChallengers.push({ spec, label, loo: scores.loo, walkForward: scores.walkForward, cv: scores.cv, holdout: scores.holdout, wins, note });
-    if (ships && !challengerShips) {
-      challengerShips = true;
-      challengerNote = note;
-    }
-  }
-  const p3Scores = scoreFourOdds(pool, placeboO1Factory(pool));
-  const placeboO1 = { loo: p3Scores.loo, walkForward: p3Scores.walkForward, cv: p3Scores.cv, holdout: p3Scores.holdout };
-
-  const o1 = oddsChallengers.find((c) => c.spec === 'o1-hazard-feature')!;
-  const o1Note =
-    `The hazard as a fifth logistic feature is the closest odds call: it wins LOO ${o1.loo.toFixed(4)} vs blend ${blendBrier.loo.toFixed(4)}, ` +
-    `WF ${o1.walkForward.toFixed(4)} vs blend ${blendBrier.walkForward.toFixed(4)}, CV ${o1.cv.toFixed(4)} vs blend ${blendBrier.cv.toFixed(4)} — but the LOO gain is only ` +
-    `${(blendBrier.loo - o1.loo).toFixed(4)}, under the 0.01 margin, and it loses the locked holdout ${o1.holdout.toFixed(4)} vs blend ${blendBrier.holdout.toFixed(4)}. ` +
-    `Its WF gain holds at every walk-forward fraction, and its placebo (shuffled hazard) scores the blend's numbers (LOO ${placeboO1.loo.toFixed(4)} / WF ${placeboO1.walkForward.toFixed(4)}), ` +
-    `so the signal is real — but the pre-registered ship rule is the ship rule, and O1 does not ship.`;
-  const feat5 = (r: OddsRow): number[] => [...baseFeatures(r), hazard12(fullHazards, r.age)];
-  const o1Beta5 = fitLogistic(pool, feat5).beta;
 
   const shipped = hazardShips ? 'hazard' : 'blend';
   const shippedNote = hazardShips
@@ -814,7 +698,7 @@ export function validateOdds(snap: Snap): { model: OddsModel; validation: OddsVa
         hazardsPerDay: fullHazards,
         placebo: placeboFour,
         catShrunk: hazardCatFour,
-        winsVsBlend: hazardWins,
+        winsVsBlend,
         ships: hazardShips,
         note: hazardShips
           ? 'The hazard ships: its implied ever-rate beat the blend on both blinds by more than 0.01.'
@@ -836,12 +720,6 @@ export function validateOdds(snap: Snap): { model: OddsModel; validation: OddsVa
       twoYear: { pool: 227, tokenRate: 0.846, censored: 156 },
       shipped,
       shippedNote,
-      oddsChallengers,
-      placeboO1,
-      o1Note,
-      o1Beta5,
-      challengerShips,
-      challengerNote,
     },
   };
 }
@@ -859,5 +737,3 @@ export function shippedOdds(
   if (validation.calibrator) odds = applyCalibrator(validation.calibrator, odds);
   return { odds: clamp(odds, 0.05, 0.95), hazard12: h12 };
 }
-
-export type { Split };

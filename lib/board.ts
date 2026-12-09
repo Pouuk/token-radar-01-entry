@@ -1,7 +1,7 @@
-// Token radar v5 ("Steady Compass") — the board: score every rankable protocol, rank by expected value.
+// Radar v6 — the board: score every rankable protocol, rank by expected value.
 //
 //   fitted value  = the shipped value model on the protocol's TVL
-//                   (the size curve — no challenger beat it)
+//                   (the size curve — the v6 challenger did not beat it)
 //   odds          = the shipped odds (the ever-framing blend — the
 //                   hazard did not beat it), with the 12-month hazard
 //                   beside it as a second, conditional reading
@@ -11,7 +11,8 @@
 //                   reader actually ranks by. The pre-odds fitted value,
 //                   the odds and the P10 low end travel as extra fields,
 //                   and the dashboard and NOTES.md state the choice
-//                   plainly.
+//                   plainly. Rewritten for v6; the row shape and the
+//                   field order are v4's, so board.json compares clean.
 
 import { bootstrapBands, bandHalfWidth, predictShipped, validateValue, compsOf, type ValueValidation, type ShippedValue } from './value.ts';
 import { logisticOdds, shippedOdds, tableDetail, validateOdds, type OddsModel, type OddsValidation } from './odds.ts';

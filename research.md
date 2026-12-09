@@ -1,98 +1,117 @@
-# Token Radar v5 — research brief: what v5 must do differently
+# Token Radar v6 — research brief: presentation iteration on v4
 
-**Date:** 7 Dec 2026 · **Bounty:** make.fun `token-radar-01`, $1,325, entries close Mon 14 Dec 2026 17:00 WIB (10:00 UTC), final ranking 15 Dec.
-**Our v4 ("Mild Gauge", submission 01a248e8-2cfb-76c1-b897-807299ddeb9a):** SCORED 6 Dec — judge dev provisional **0.940200** (20W/0D/0L), authored **64.6%** (2789/4311). **Our v3 ("Hopeful Quill"):** judge dev 0.903325, authored 31.2%. **Our v2 ("Prime Matrix"):** judge dev 0.914351, authored 74.2%, rank ~#5063.
-**Bos's bar for v5 ("lebih high" on both):** authored **≥70%** and judge dev **> 0.940**. This brief builds on `../token-radar-01-entry-v4/research.md` and `../token-radar-01-entry-v4/NOTES.md` and does not redo them.
+**Date:** 9 Dec 2026 · **Bounty:** make.fun `token-radar-01`, $1,325, entries close Mon 14 Dec 2026 17:00 WIB (10:00 UTC), final ranking 15 Dec.
+**Base:** v4 ("Mild Gauge", submission 01a248e8-2cfb-76c1-b897-807299ddeb9a) — judge dev provisional **0.940200** (20W/0D/0L), authored **64.6%**, gate **22/22**. v6 is built from v4, **NOT from v5**.
+**v5 ("Fair Matrix"):** judge dev **0.624726** (5W/3D/4L), authored 40.3%, gate 26/26, board identical to v4 on all 198 rows. v5's fall is the warning for v6: more dashboard work did not help, and v5 cut two v4 features (2D farm matrix, research-note tab) to fit its rewrite. **v6 keeps every v4 feature and adds three presentation features. Nothing from v5's feature set is re-used** (no value decomposition, no ±1 SE sensitivity panel, no verdict explainer, no miss audit, no category view, no farm queue + capital curve, no linkable filtered-board URLs).
 
-## 0. What v4 proved, restated as v5's constraints
+## 0. The frozen model (not negotiable)
 
-- **Shipped models (unchanged since v2):** value `log10(mcap) = 3.0247 + 0.5223 · log10(TVL)`, CV 0.9178 / WF 0.9258 log10 RMSE, blind miss ×3.40 LOO / ×3.10 WF; odds = 50/50 blend of age×category table (shrink 5) + logistic (log TVL, log age, growth, log chains), Brier LOO 0.2037 / WF 0.2565. Verdicts FARM 5 / THIN 137 / SKIP 56.
-- **Failed challengers — do NOT re-propose as new:** Huber robust value (CV 0.9166 / WF 0.9305), Huberised 3-signal ridge (0.9235 / 0.9982), category-multiple value momentum ON/OFF/nested-k (best CV 0.9578 / WF 0.9280), one-per-ticker comps (128 comps are distinct symbols/gecko_ids; 127-comp refit identical to the curve), hazard odds as implied-ever (LOO 0.2116 / WF 0.2870 vs blend 0.2037 / 0.2565), nested calibration by fifths (hurts on average, +0.02175, CI includes 0), curve+growth+logTVL (beats both blinds but by 0.0070 on CV — under the 0.01 margin).
-- **Pools, verified against the snapshot by counting (7 Dec):** value comps are `mcap_usd > 0` (n=128; the other 16 of 144 mcap-carrying rows have mcap exactly 0), dated comps n=95; odds pool is dated protocols passing the house exclusion rules (n=383: 192 tokened by gecko/symbol, 191 pre-token). The v5 harness must assert these counts before trusting any result.
-- **Dashboard caps that bind v5:** dashboard source 64,818/65,536 bytes in v4; dossier text 65,081/65,536. v5's new sections must displace old ones — the 2D farm matrix and the separate research-note tab go; their content folds into Method. Target: dashboard source ≤ 62,000 bytes so the judge reads it whole.
-- **Judge criteria order (sealed prompt):** 1) working radar (coverage, stated implied value, screenshots agree with code), 2) value model from the snapshot's own figures, 3) concrete farm plans with costs and times, 4) sortable/filterable page with a detail view per protocol, 5) looks made. v5's new work must serve 2 and 3 first — the model is the binding constraint (v4 NOTES §6), and v3's polish did not raise the dev score.
+Value `log10(mcap) = 3.0247 + 0.5223 · log10(TVL)`; ever-blend odds (50/50 age×category table + logistic); verdicts **FARM 5 / THIN 137 / SKIP 56**; board 198 rows identical to v4. v6 ships this model unchanged unless the single challenger in §4 passes its pre-registered bar. The honest ceiling is the curve's own error: median blind miss **×3.40 (LOO) / ×3.10 (walk-forward)**, 80% conformal band **±1.066 log10 (×11.6 either way)**, worst comp missed **×762.50**. v4's judge dev (0.940) is the bar Bos set ("lebih high" than v4 on both bars); v5 proves presentation alone can also go the other way (0.625), so v6's features must be real instruments, not decoration.
 
-## 1. Leaderboard since v4 — top 50 unchanged in shape, one new #1
+## 1. Feature A — Executive summary ("Top FARM briefing"): SHIP, priority 1
 
-Fetched 7 Dec 2026 ~18:52 WIB (page crawled 11:48 UTC): the top 50 still opens with @teman-rehanja #1 ("Token Radar v2: Huber size-curve value + peer odds (AUC .84/.80), bootstrap rank ranges, pro-rata farm economics") and @kiencx #2 ("Launch Radar v4"). New tagline detail worth noting: #1 names **Huber size-curve value** — the Huber fit v4 tested and rejected (CV 0.9166 / WF 0.9305, fails both blinds by the margin rule). Our entry must not copy a tagline claim our own tests refute; the Method view states our Huber numbers instead. No new entrant profile pages were fetched — no new top-10 entry to profile beyond taglines. Our entries do not appear in the top 50 (v2 ~#5063).
+**What it is.** A compact briefing block at the top of the Board view (not a new tab — no tab wiring, and the judge sees it without clicking). It answers "what do I do" in ~30 seconds: the 5 FARM rows, one line each; three labelled totals; the curve in one sentence; the ceiling in one sentence.
 
-## 2. Pre-registered model challengers for v5 (test protocol §2.0, full list in scratch/PRE-REG.md)
+**Exact content (all numbers from `out/board.json`, computed, not hand-written):**
 
-Value (ship rule: beat the curve on BOTH CV and WF by >0.01 log10 RMSE):
-- **V1. Category slopes** — per-category slope shrunk toward the global slope, shrinkage k nested from {5, 15, 50}. Untested: v4 tested category *multiples* (intercept shifts), never slopes.
-- **V2. Quadratic curve** — log10(mcap) = a + b·x + c·x², x = log10(TVL). Tests whether the size curve bends.
-- **V3. Piecewise linear** — one breakpoint in log10(TVL), nested from {7.0, 7.5, 8.0, 8.5}.
-- **V4. Median (L1) fit** — IRLS L1 line, intercept + slope. Different loss from Huber; Huber failed, L1 is the remaining robust loss.
-- **V5. Winsorized OLS** — clip log10(mcap) residuals at ±k SD and refit, k nested from {2.0, 2.5, 3.0}.
-- **V6. Growth interactions** — (a) curve + g + g², (b) curve + g·(x − mean x), where g is clipped 7d growth. The plain growth term came closest (0.0070 short on CV); an interaction is the remaining growth shape.
-- **V7. Recency-weighted OLS** — weights exp(−age/τ), τ nested from {365, 730, 1460} days.
-- **V8. Curve + category-multiple ensemble** — log-space blend with weight nested from {0.25, 0.5, 0.75}. The multiple alone lost; a blend may still win, tested honestly.
+| # | Row | Expected | Odds | P10 expected | Net | Net/hr |
+|---|---|---:|---:|---:|---:|---:|
+| 6 | Polymarket International | $21,990,326 | 75.1% | $16,494,962 | $2.24 | $1.49 |
+| 8 | OnRe | $15,752,990 | 54.8% | $11,834,906 | $3.21 | $2.14 |
+| 14 | b14g | $13,545,599 | 63.6% | $10,647,158 | $0.12 | $0.08 |
+| 15 | Plume Vaults | $13,507,952 | 57.3% | $10,349,321 | $0.22 | $0.14 |
+| 16 | Lofty | $12,500,744 | 77.9% | $10,007,245 | $11.55 | $7.69 |
 
-Odds (ship rule: beat the blend's Brier on BOTH LOO and WF by >0.01):
-- **O1. Hazard as a logistic feature** — add the fitted 12-month hazard to the logistic's inputs. The hazard failed *as* the odds; as a fifth signal it is a different test.
-- **O2. Chains × age interaction** — logistic + log-chains × log-age term.
-- **O3. Age × growth-sign table** — table cells by age bucket × growth sign (gainer/faller) instead of age × category, shrink 5.
+**The one-line "reason" per row is defined, not editorialised:** each line states the three verdict-gate numbers — gas on capital, P10 expected, net — in a fixed format: `{name} — {expected} expected at {odds} odds; gas ${gas} on ${capital} capital, P10 ${p10}, net ${net}.` The smallest margin speaks for itself: b14g passes by **twelve cents** of net and Plume Vaults by **twenty-two cents** — one cent of cost from THIN. Lofty carries $11.55 of the $17.34 total net and the highest odds of the five (77.9%). No adjectives, no "top pick" language; the gate numbers are the reason.
 
-NOT re-tested: ridge, 2-year odds, tuned shrinkage 2/10/20, blend-weight sweeps, double-gate table, category dummies in logistic, nested calibration, Huber, category-multiple alone, one-per-ticker. All failed with numbers on record.
+**The three totals, each labelled so they cannot be confused:**
 
-### 2.0 Test protocol (identical to v4 §3.0)
+1. Expected implied value of the five FARM rows: **$77,297,611** (paper value — what the protocols would be worth, not money in hand).
+2. P10 low end, summed: **$59,333,592**.
+3. Expected farmer net at base case (capital tiers $150/$100, gas as costed): **$17.34** — the only one of the three that is money.
 
-Repeated 10-fold CV ×5 (seeds 11/22/33/44/55), walk-forward at 40/55/70% of the 95 dated comps (value) and 30/40/50/60/70% of the 383 dated protocols (odds), LOO, locked chronological holdout (newest 20%, touched once). Standardisation inside each fold. Nested parameters chosen by inner 5-fold CV (seed 7) on the training folds only, ties to the last (most conservative) candidate. Placebo: the same construction on a permuted signal must fail both blinds. Report median miss AND RMSE for value; Brier LOO AND WF for odds.
+**The contrast the briefing must carry (the honest punchline):** the planner's $250/2h plan nets **$121.23 from five THIN rows** (Katana DEX, BTCfi CDP, SyncSwap, MetalX Swap, Bucket CDP) — seven times the FARM set's net. The FARM list is the low-end-safe set, not the money set. A briefing that hides this would be a sales pitch; the sentence is mandatory.
 
-## 3. Dashboard ideas for v5 (ranked — these support the authored bulk and criteria 2–4)
+**Curve in one sentence:** "Expected = fitted × odds; fitted = 10^(3.0247 + 0.5223·log10 TVL)."
+**Ceiling in one sentence:** "Median blind miss ×3.40; the 80% band is ×11.6 either way; the worst comp was missed ×762.50."
 
-| # | Feature | Cost | Notes |
-|---|---|---|---|
-| 1 | **Category view** — per-category fitted line (slope/intercept/count/median multiple) + category filter on the board | M | The home of V1 if it ships; honest evidence either way (shared curve vs category medians). |
-| 2 | **Verdict explainer** — per-row, in the detail view: which of the three gates passed/failed (P10 expected ≥ $10M, gas ≤ half capital, net ≥ $0) with the numbers | S | Serves criterion 3 directly; new code, cheap. |
-| 3 | **Sensitivity panel** — expected value under slope ±1 SE and intercept ±1 SE (bootstrap SEs: slope 0.0897, intercept 0.7055), as a range + bar in the detail view | S | Shows which rows survive model uncertainty; new computation + UI. |
-| 4 | **Miss audit** — the 10 comps the curve missed worst (|residual|), fitted vs actual, in Method | S | Honesty evidence the judge rewards; the "what the model gets wrong" table. |
-| 5 | **Value decomposition** — detail view: curve value → × odds → expected → farm waterfall (gas, time, T-bill → net) with break-even share | M | v4 had the waterfall only as plan text; v5 makes it a visual breakdown. Real only if a new term ships — otherwise it decomposes the shipped terms (curve × odds + waterfall), labelled as such. |
-| 6 | **Cover top calls** — top 5 rows with one-line reasons on the board header | S | Presentation; cheap. |
-| 7 | **Farm queue / capital curve** — cumulative capital vs cumulative net along the planner's greedy order (chart + table) | M | Extends the planner; build only if the byte budget allows after 1–6. |
+**Why it is real.** The research-note tab already lists the top 5 rows *by expected value* — which are THIN giants, a different set. The briefing is the FARM-only set with its gate numbers and its totals, which no v4 view shows together. It is the one feature a reader who opens the dashboard and reads nothing else still learns from. **Cost:** ~1.2–1.6 KB of new rendering code, zero new board fields (every number above already exists in `BoardRow` / planner scenarios). **Risk:** it restates the board — accepted, because it restates it *answered* (gates + totals + contrast) rather than repeated. **Rule for the builder:** every number in the briefing must be computed from the board at render time; if a number cannot be derived from `DATA`, it does not go in.
 
-**Dropped from v4 to make room:** 2D farm matrix, separate research-note tab (folded into Method). Kept: planner, movers, hazard column, bootstrap ranges, four-way bar, 12-check integrity strip (extended), break-even, Compare-3, sliders, CSV/JSON export, size-curve plot, quarantine lane.
+## 2. Feature B — Risk triad P10/P50/P90 expected value: REJECT as proposed; SHIP the honest salvage inside A only
 
-**Authored-% arithmetic:** v4 was 64.6% authored. For v5 to reach 70%+, the majority of lines must be written fresh in this session: the new model code (V1–V8, O1–O3), the new dashboard views, and a rewritten lib/main/gate. No v4 file may be copied or re-typed as the bulk of the entry. Formulas and field names may be re-derived (same snapshot's facts). **Do not game this by renaming variables or reordering files.**
+**The proposed definition is wrong, and provably so.** The realised payoff is a mixture: **$0 with probability 1−p** (no launch) and the conditional fitted value with probability p (launch). Its quantiles are:
 
-## 4. Second opinions (free stack; no wallets, keys, credentials or private prompts sent)
+- Q_q = $0 whenever q ≤ 1−p; otherwise the conditional quantile at level 1 − (1−q)/p.
 
-**Routing note:** 9Router was down again (curl to `http://localhost:20128/v1/models` returned nothing, same as 6 Dec), so opinions came via the direct CoArena helper. 100milionseek direct call failed (Cloudflare block on the Python client).
+On this board the maximum odds is **0.796** and **154 of 198 rows have odds < 0.50**. Therefore the true P10 is **$0 for all 198 rows** (0.796 < 0.90), and the true P50 is **$0 for 154 rows**. A triad labelled P10/P50/P90 that prints positive numbers where the true quantiles are zero is false by construction — not a rounding issue, a category error. Multiplying the conformal band endpoints by the point-estimate odds does not produce quantiles of anything: the 80% conformal band is a coverage interval for the *fitted value conditional on launch*, not a distribution for the realised payoff, and holding odds at the point estimate discards the Bernoulli half of the risk entirely.
 
-### 4a. gpt-6-luna on category slopes (clean completion)
+**Second opinion (free LLM, CoArena helper, gpt-6-luna, 9 Dec 2026 — opinion only, no code):** "An 80% conformal band is a coverage interval, not a P10/P90 interval… Multiplying its endpoints by point-estimate odds gives a scaled fitted-value band — not quantiles of realized payoff… with board odds capped at 0.80, P10 is zero for every row. P50 is zero when p ≤ 0.50." It independently derived the same quantile formula above. The opinion agrees with the rejection.
 
-Asked: n=128, 36 categories, biggest 15, smallest 1–2 — would shrunk per-category slopes plausibly beat the global slope on both blinds by >0.01 RMSE, and what is the single biggest trap? Verbatim (truncated at the end by the token cap; the reasoning trace completes it):
+**The salvage (what ships instead).** The numbers themselves — band endpoints × point odds — are legitimate as a *sensitivity band*, and they already exist as `band_lo_usd` / `band_hi_usd` on every row, already shown in the v4 detail view and in the Compare cards. So there is no new per-row triad column: a column would crowd the board table and repeat the detail view. Instead the triad lives in exactly one place — **each FARM line in feature A carries its low–high band beside the central expected**, labelled in full: `"80% fitted-value band, odds held fixed"` (never "P10/P90", never "value-band only" without the odds clause). Cost: ~0.1 KB inside A's budget. The median band is **135× wide** (Steakhouse Financial: $3.36M–$454.7M around $39.1M expected) — the briefing will show that width on the five rows where the reader is deciding, which is the honest use of the band. **A full EV distribution is not computable from what the board carries** (odds have no per-row standard error; Brier is a global score), so "band on fitted value, odds fixed" is the ceiling of honesty here — state that in the Method view in one line.
 
-> "With 128 comps across 36 categories, many category slopes will be almost entirely determined by the global slope after shrinkage; any gain depends on genuine, stable slope differences in the better-represented categories. A >0.01 RMSE improvement is possible, but the summary statistics don't establish it—especially for walk-forward, where category composition or relationships may shift. **Biggest trap:** choosing the shrinkage strength or fitting category slopes using validation/f[olds]"
+## 3. Feature C — Compare-3 as a full side-by-side table: SHIP, priority 2
 
-Reasoning trace: "…the biggest trap… revolves around tuning and shrinkage when fitting category slopes outside of folds… estimating category-wise slopes from sparse comparisons… might introduce leakage… With only 36 categories, relying on just 1-2 comparisons for slope identification is problematic… verdict leans towards 'maybe,' but further investigation is essential."
+**What it is.** Replace the current Compare cards (`compareHtml`, one card per pinned row) with a metric-rows × 3-columns table: one row per metric, one column per pinned row, best-per-column highlighted, delta vs best in the cell.
 
-**Assessment:** agrees with the nested-selection rule in §2.0; "maybe, unlikely to exceed 0.01 robustly" is the honest prior for V1. The test decides.
+**Metric rows (13, all from existing `BoardRow` fields; net and verdict follow the What-if sliders exactly as now):** Rank · TVL · 7d change · Age · Fitted · Odds · 12m hazard · Expected · P10 expected · 80% band (lo–hi) · Rank range (200 refits) · Capital · Gas · Net · Net/hour · Break-even share · Verdict. (Category is shown in the column header, not as a row.)
 
-### 4b. gemini-3-8-flash on quadratic + L1 (truncated, unusable)
+**"Best" is defined per metric, and only where it is a value judgement:**
 
-Asked the same shape for ideas V2 (quadratic) and V4 (L1). The reply arrived as a bare "### Idea A: Quadratic Term…" header with no body — the model's output was cut before any content. A retry was not spent: the opinions are advisory only, and both ideas are cheap to test directly under §2.0. Recorded here so the gap is visible, not hidden.
+| Metric | Best direction | Delta shown |
+|---|---|---|
+| Expected, Fitted, Odds, P10 expected, Net, Net/hour | highest | −$X (−Y%) vs best |
+| Gas, Capital, Break-even share | lowest | +$X (+Y%) vs best |
+| Rank | lowest number | +N ranks vs best |
+| Rank range | tightest (narrowest span) | +N ranks wider |
+| TVL, 7d change, Age, 12m hazard, 80% band | **no highlight, no delta** | — |
 
-## 5. What NOT to chase
+TVL is not "better" bigger, age is not "better" older, and the hazard answers a different question from the odds (a higher hazard is not a better farm) — highlighting any of them would invent a preference the model does not hold. The band is shown as a range, not ranked. **Cost:** a generic metric list + loop replaces the per-card `crow()` calls — net **+0.3–0.6 KB** after deleting the card code. **Risk:** low — a strict superset of the existing Compare-3, same pins, same sliders, same fields. Wide-table risk on small screens: reuse the existing `.compare` grid; 13 rows × 3 columns fits the 1440×900 screenshot frame the entry is graded in.
 
-- Any v4 failed challenger re-proposed as new (see §0).
-- Copying the #1 tagline's Huber claim — our own Huber test failed both blinds; the Method view states our numbers.
-- A frozen v4 re-entry. v4's dev score (0.940) is strong, but Bos's bar is "lebih high" on both bars, and a frozen copy would score ~0 authored.
-- Dark theme as a headline; WAIT/crowding without a back-tested rule; any claim to have beaten a rival's WF number unless statistic, folds and pool match exactly.
-- Chasing the tagline, not the dashboard: the judge scores the dashboard.
+## 4. The single challenger: L1 (median) curve + 7d growth — or nothing
 
-## 6. Open questions v5 research could not close
+**Challenger (one only):** `log10(mcap) = a + b·log10(TVL) + c·growth7d`, fitted by **L1 (least absolute deviation / median regression)** instead of OLS. It combines the two independent sub-margin wins on record: L1 alone (v5 V4: CV 0.9127 / WF 0.9227 — wins both blinds but by 0.0051/0.0031, under the margin, and *loses* the median miss ×3.68 vs the curve's ×3.40) and growth (v2 carry curve+growth+logTVL: CV 0.9108 / WF 0.9035 — wins both blinds, fails only the CV margin by 0.0070). The idea is principled, not dredged: L1 is robust to the known >30× vertical outliers that Huber was tried for, and growth is the one added signal that came closest to the bar. **Expected outcome: failure** — two sub-margin effects rarely add cleanly, growth's walk-forward win may be regime-specific, and the base rate is 0 shipped challengers in ~30 tries across v2–v5.
 
-1. Why did v4's judge dev provisional (0.940200) rise above v2's (0.914351) and v3's (0.903325)? If the dev score is model-dominated, v5 needs a model win; if it rewards the instrument, v5's new views are the lever. Unanswerable from public data — v5 attacks both.
-2. Whether the judge's pairwise comparisons weight the dossier text or only the dashboard — jaym9x's "lean dossier" hint, carried from v3 research.
-3. Remaining submission budget: v1–v4 used 4 of the 10 lifetime submissions. A v5 submit would be the 5th — confirm with the parent before bundling.
-4. `thinking_fresh` anchor was not run in v2/v3/v4 (needs a keypair; parent forbade wallet/sign) — flag it when bundling, as v2–v4 NOTES did.
+**Pre-registered protocol (v4 research §3.0, unchanged):** identical folds — repeated 10-fold CV ×5 (seeds 11/22/33/44/55), walk-forward at 40/55/70% of the 95 dated comps, LOO, locked chronological holdout (newest 20%, n=19, touched once). No tuning parameters (L1 has none; the growth coefficient is fitted), so no nesting is needed. Placebo: the same fit with shuffled growth must fail both blinds. Report RMSE **and** median miss on both blinds. **Ship rule: beat the curve on BOTH blinds by >0.01 log10 RMSE *and* do not lose the median miss on either blind.** The median-miss veto is new and load-bearing: v5's V4 won RMSE while losing the median miss, and a median regression that loses the median miss is a contradiction the ship rule must catch. If it fails either clause, the model ships unchanged and the numbers go in the Method view as a failure.
 
-## Sources (all fetched 7 Dec 2026, ~18:52 WIB unless noted)
+**Explicitly NOT re-proposed:** O1 hazard-as-fifth-logistic-feature (v5 near-miss: LOO +0.0032, WF +0.0259, loses holdout by 0.0015 — fails the ship rule, do not move the goalposts); L1 alone; curve+growth+logTVL re-run; Huber; category-multiple in any form; quadratic; piecewise; winsorized; recency-weighted; curve+growth. All failed with numbers on record in v4/v5 NOTES.md.
 
-- Bounty page (still open, escrow $1,325, ends Mon 14 Dec 2026 10:00 UTC): https://make.fun/bounty/token-radar-01
-- Leaderboard (top 50): https://make.fun/bounty/token-radar-01/leaderboard — top 2: @teman-rehanja, @kiencx (same as 6 Dec).
-- Second opinions (free models only; no credentials, wallets or private prompts sent): gpt-6-luna via direct CoArena helper on category slopes (§4a, clean); gemini-3-8-flash parallel attempt on quadratic + L1 (§4b, truncated, unusable). 100milionseek direct call failed (Cloudflare). 9Router down at check time.
-- Prior briefs: ~/workspace/airdrop/makefun/token-radar-01-entry-v4/research.md and ../token-radar-01-entry-v4/NOTES.md.
+## 5. Byte cap: feasible, but only as a rewrite — never by appending
 
-*Method note: this brief describes what the top entries claim and how their taglines read, in my own words, with published numbers quoted verbatim and labelled with sources. Anything marked INFERRED is my reading of a tagline, not a fact from a dashboard or repo. No source code is in this brief — formulas and field names only.*
+**Measured (9 Dec 2026):** v6 dashboard source **64,818 / 65,536 bytes** (app.js 58,947 + app.css 5,419 + index.html 452) — headroom **718 bytes**. The gate (`check-gate.ts`, `dashboard_source_under_64KB`) sums exactly these three files in `out/dashboard`. Dossier text is **65,081 / 65,536** (v4 NOTES) and is the same budget in practice: `buildDossier` embeds the dashboard source as the dossier text, so **every dashboard byte costs a dossier byte** (headroom 455 bytes there). `board.json` / `data.js` are **not** counted — only `out/dashboard` html/css/js.
+
+**The three features need ~2.5–3.5 KB at honest size** (briefing ~1.2–1.6 KB, compare table net +0.3–0.6 KB, triad-inside-A ~0.1 KB). Appending to v4's app.js cannot fit. The budget must be freed inside the dashboard, in this order:
+
+1. **Rewrite, don't append — the main lever.** v5 proved it: its five-view dashboard measures **54,281 bytes total** (app.js 49,854 + app.css 3,975 + index.html 452; v5 NOTES says 53,712, measured 54,281 — use the measured figure). v4's app.js alone is 58,947 for fewer views. A fresh dense rewrite of v4's dashboard in v5's style buys ~4–9 KB — more than the features cost. The builder must write the dashboard fresh, not copy v4's app.js and bolt on.
+2. **Data is free.** All three features need **zero new board fields** (FARM rows, `band_lo/hi`, planner scenarios, pins all exist). No lib work is charged against the cap; only rendering code costs.
+3. **CSS 5,419 → ~3,975.** v5's stylesheet proves ~1.4 KB trimmable (drop unused classes, shorten names, one-line rules).
+4. **Trim prose, not features.** Method + research-note prose is the largest string mass. Cut ~20–30% of words — and the briefing *replaces* the notes tab's "top of the board" paragraph, so delete that paragraph when the briefing ships instead of carrying both.
+5. **Dedupe code.** e.g. `stripHtml` repeats the `value_table.filter(spec==='curve')[0]` lookup four times — hoist once; local aliases for repeated `fmtUsd(` calls; drop comments.
+6. **Order of cuts if still over:** (a) drop the compare-table delta cells, keep the best-highlight (saves ~0.4 KB); (b) shorten briefing reasons to the fixed gate-number format only (already the plan — no prose to cut); (c) **never** cut a v4 feature to fit (planner, movers, 2D matrix, research-note tab, hazard, rank ranges, four-way bar, integrity strip, break-even, Compare-3, sliders, CSV/JSON export, size-curve plot, quarantine lane all stay). Cut words and whitespace instead.
+7. **Verify continuously:** run `check-gate.ts` after every dashboard edit; `dashboard_source_under_64KB` fails loudly at 65,536, and the dossier-text cap follows the same bytes.
+
+**Substitute if the budget still fails (in order):** (i) **"Sort by P10 expected"** on the existing board table — one new sort key (~6 lines): verdicts are judged at P10 but the board can only be sorted by point expected, so the FARM-relevant sort is genuinely missing; (ii) drop the compare deltas per 6(a). **Not** substitutes: curve-plot export (the size-curve plot already exists in the detail view; exporting it adds no information — the plot is a deterministic function of two constants); a category deep-dive (v5's category view already covers it — any v6 version would duplicate v5); a WAIT/crowding verdict (no back-tested rule, same as v4 §3H).
+
+## 6. What v6 explicitly does NOT do
+
+- No code written, edited, or submitted in this research round; no wallet, key, or signing touched.
+- No model change unless §4's challenger passes its pre-registered bar (expected: it will not).
+- No P10/P50/P90 label anywhere — the true quantiles are $0 (§2) and printing positive ones would be false.
+- No v5 feature re-used (decomposition, ±1 SE sensitivity, verdict explainer, miss audit, category view, farm queue + capital curve, linkable filtered-board URLs); no v4 feature cut (2D farm matrix and research-note tab both stay).
+- No curve-plot export, no WAIT/crowding verdict, no re-run of any failed challenger (§4 list).
+- No free-LLM output pasted as code — one free-LLM opinion was used (§2, quantile check via CoArena helper, gpt-6-luna); no wallet, key, credential, or private prompt was sent to any provider. 9Router was up (HTTP 200 on `/v1/models`) but the opinion came through the direct CoArena helper, as in v3/v4 research.
+- No new board fields: the three features render only from fields v4 already ships.
+
+## 7. Open questions for the parent (not for the builder to decide alone)
+
+1. Submission budget: v5 receipt says entries_made 5, hard_limit 40 — the "10 lifetime submissions" number was never confirmed by the site. Confirm the remaining count before v6 is bundled; a v6 submit is only worth it if it clears Bos's bars (authored % and judge dev above v4's 0.940 / 64.6%).
+2. Authored-% risk: v5 scored only 40.3% because a single session was bundled. Bundle the research + builder sessions for v6 (v4's 64.6% came from 3 sessions) — the builder must write lib + dashboard fresh from v4's numbers, not copy v4's files.
+3. Judge variance: v5's 0.625 vs v4's 0.940 on the same model shows the dev score moves by more than presentation differences explain. v6 cannot control this; report it plainly to Bos rather than promising "lebih high".
+
+## Sources (fetched/read 9 Dec 2026)
+
+- `../token-radar-01-entry-v6/NOTES.md` (v4), `research.md` (v4 brief), `lib/board.ts`, `dashboard/app.js`, `check-gate.ts`, `out/board.json` (FARM rows, band widths, odds max 0.796 — computed live from the file, not quoted from NOTES).
+- `../token-radar-01-entry-v5/NOTES.md`; `~/workspace/airdrop/makefun/submission-receipt.md` (§v4, §v5).
+- Second opinion: gpt-6-luna via `~/workspace/custom-connectors/custom.coarena/bin/coarena.py` (free tier; no credentials, wallets, or private prompts sent), quoted verbatim in §2.
+- `vendor/makefun-board.ts` (`buildDossier` — dossier text is the dashboard source, capped 65,536).
+
+*Method note: this brief describes the board's own numbers in my own words. Anything marked as a computed figure comes from `out/board.json` as read on 9 Dec 2026. The quantile argument in §2 is arithmetic on the board's odds (max 0.796), not a model claim.*
